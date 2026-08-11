@@ -1,0 +1,103 @@
+---
+description: Layered architecture conventions for this FastAPI service — router/service/repository separation, schemas, DI, error handling
+globs: app/**/*.py
+alwaysApply: false
+---
+
+# FastAPI Layered Architecture
+
+This project follows a strict separation of concerns across four layers. Always
+respect this flow: **Router → Service → Repository → DB**. Never skip a layer
+(e.g. a router must never query the DB directly; a service must never import
+`Request`/`Response`/HTTP status codes).
+
+## Project layout
+
+```
+app/
+├── main.py                 # app instance, middleware, router registration
+├── core/
+│   ├── config.py            # settings via pydantic-settings
+│   ├── security.py          # auth/JWT helpers
+│   └── exceptions.py        # custom exception classes + global handlers
+├── api/
+│   ├── deps.py               # shared dependencies (get_db, get_current_user)
+│   └── v1/routers/           # one router module per resource
+├── models/                   # SQLAlchemy ORM models
+├── schemas/                  # Pydantic request/response models
+├── services/                 # business logic, framework-agnostic
+├── repositories/             # the ONLY layer that talks to the DB
+└── db/                       # engine + sessionmaker
+```
+
+## Layer rules
+
+### Routers (`api/v1/routers/`)
+- Thin. Parse request → call one service method → return response.
+- No business logic. No direct DB/session queries.
+- Use `Depends()` for DB session, current user, and any shared context.
+- Response models always come from `schemas/`, never from ORM models directly.
+
+```python
+@router.post("/users", response_model=UserOut)
+def create_user(payload: UserCreate, db: Session = Depends(get_db)):
+    return user_service.create_user(db, payload)
+```
+
+### Schemas (`schemas/`)
+- Define the API contract, separate from ORM models.
+- Split by intent: `UserCreate`, `UserUpdate`, `UserOut` — do not reuse one
+  model for all operations.
+- Never expose ORM model fields (e.g. hashed passwords, internal flags)
+  through an `Out` schema unless explicitly whitelisted.
+
+### Services (`services/`)
+- All business rules and orchestration live here (uniqueness checks, state
+  transition rules, cross-entity logic).
+- Framework-agnostic: no `Request`, no HTTP status codes, no `HTTPException`.
+  Raise domain exceptions instead (e.g. `UserNotFoundError`,
+  `EmailAlreadyExistsError`) defined in `core/exceptions.py`.
+- Services depend on repositories, not on the DB session directly, where
+  practical.
+
+### Repositories (`repositories/`)
+- The only layer allowed to import/query the ORM session.
+- One repository per aggregate/entity. Methods return ORM models or `None`,
+  never Pydantic schemas.
+
+```python
+class UserRepository:
+    def __init__(self, db: Session):
+        self.db = db
+
+    def get_by_email(self, email: str) -> User | None:
+        return self.db.query(User).filter(User.email == email).first()
+```
+
+## Cross-cutting conventions
+
+- **Dependency injection**: DB sessions, auth, and config always flow through
+  `Depends()` — never instantiate a session or read env vars inline in a
+  router or service.
+- **Error handling**: services raise domain exceptions; a global exception
+  handler in `core/exceptions.py` maps them to HTTP responses. Routers never
+  contain bare `try/except` blocks for domain errors.
+- **Settings**: via `pydantic-settings`, sourced from environment variables.
+  Never hardcode secrets or read `os.environ` outside `core/config.py`.
+- **Versioning**: all routes live under `/api/v1/...` even before a v2 exists.
+- **Async**: use `async def` for I/O-bound endpoints (DB, external HTTP
+  calls). Don't force async on CPU-bound or trivial handlers.
+- **Migrations**: schema changes go through Alembic only — no manual DDL.
+- **Long-running work**: offload to a task queue (Celery / RQ / arq); never
+  block a request handler on slow work.
+- **Testing**: unit-test services against mocked repositories; integration-test
+  routers against a real test database. New services/routers need both.
+
+## When generating new code in this repo
+
+- New resource → create matching files in `models/`, `schemas/`,
+  `repositories/`, `services/`, and `api/v1/routers/` — not just a router.
+- Never put a `db.query(...)` call inside `services/` or `api/`.
+- Never return an ORM model directly from a router; always map through a
+  `schemas/*Out` model (FastAPI's `response_model` handles this if the schema
+  has `model_config = ConfigDict(from_attributes=True)`).

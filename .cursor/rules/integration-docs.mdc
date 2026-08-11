@@ -1,0 +1,90 @@
+---
+description: Whenever a backend API endpoint is created or changed, write comprehensive documentation so frontend engineers can integrate without reading backend source
+globs: app/api/**/*.py, app/schemas/**/*.py
+alwaysApply: false
+---
+
+# API Documentation for FE Consumption
+
+Whenever you create or modify an endpoint (new route, changed request/response
+schema, new error case, new auth requirement), you MUST write or update
+documentation for it. This is not optional cleanup — treat it as part of the
+endpoint being "done." The bar: **a frontend engineer should be able to
+integrate this endpoint correctly having read only this doc, never the
+backend source.**
+
+## Where docs live
+
+`docs/api/<resource-name>.md` — one file per resource/domain (`users.md`,
+`orders.md`), matching the router grouping in `api/v1/routers/`. Update the
+existing file's relevant section rather than duplicating entries.
+
+FastAPI's auto-generated `/docs` (OpenAPI/Swagger) is not a substitute —
+it shows shapes but not business rules, gotchas, or realistic examples.
+This doc supplements it.
+
+## Required structure per endpoint
+
+```markdown
+## <METHOD> <path>
+
+**Summary:** one line — what it does, from the FE's point of view.
+
+**Auth:** required? which role/scope/header (e.g. `Authorization: Bearer <token>`)
+
+**Path/query params**
+| Name | Type | Required | Notes |
+|------|------|----------|-------|
+
+**Request body** (schema name, e.g. `UserCreate`)
+| Field | Type | Required | Constraints | Notes |
+|-------|------|----------|-------------|-------|
+
+Example request:
+```json
+{ "...": "realistic example payload, not just types" }
+```
+
+**Response — success** (`200`/`201`, schema name e.g. `UserOut`)
+
+Example response:
+```json
+{ "...": "realistic example payload" }
+```
+
+**Response — errors**
+| Status | Condition | Example body |
+|--------|-----------|--------------|
+
+**Pagination / filtering / sorting** (if applicable): query params supported,
+default page size, max page size.
+
+**Idempotency & side effects** (for POST/PUT/PATCH/DELETE): is it safe to
+retry? Does it trigger anything async (email, webhook, event)?
+
+**Frontend integration notes:** anything a consumer needs to know that isn't
+obvious from the schema — e.g. "call `/users/me` first to check onboarding
+status," "this field is only present when `status == 'shipped'`," rate
+limits, caching guidance.
+```
+
+## Rules
+
+- Write real example JSON with plausible values — never leave a field as
+  just `"string"` or `"TODO"`.
+- Document every distinct error response the endpoint can actually return
+  (validation errors, 401/403, 404, domain-specific 409/422 cases) — not
+  just the happy path.
+- When a schema changes (field added/removed/renamed, type changed, new
+  required field, new error case), update the doc in the same change that
+  makes the code change. A stale doc is worse than no doc — flag it, don't
+  ship it.
+- If a field's meaning isn't obvious from its name, explain it in "Notes."
+- Keep scope to the contract and FE-relevant behavior — don't document
+  internal service/repository implementation details here.
+
+## When this rule does not apply
+
+- Internal/debug-only endpoints never exposed to FE clients.
+- Endpoints still under active experimentation, explicitly marked unstable
+  in code (e.g. `/internal/`, `/experimental/` prefixes).
