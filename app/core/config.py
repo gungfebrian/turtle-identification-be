@@ -13,6 +13,15 @@ class Settings(BaseSettings):
     )
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
 
+    ml_device: str = "auto"
+    ml_models_enabled: bool = True
+    mega_descriptor_model: str = "hf-hub:BVRA/MegaDescriptor-L-384"
+    mega_descriptor_img_size: int = 384
+    xfeat_top_k: int = 4096
+    xfeat_max_size: int | None = None
+    xfeat_square_size: int = 512
+    xfeat_min_cossim: float = 0.82
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:

@@ -1,0 +1,45 @@
+---
+description: Project purpose and sides-matching scaffold reference for turtle identification API
+alwaysApply: true
+---
+
+# Turtle Identification API — Project Description
+
+Production FastAPI backend for **sea turtle photo-identification**. Users upload profile photos; the API stores embeddings and returns ranked identity matches. The search gallery includes **both left and right profiles** per individual (see sides-matching research).
+
+**Reference implementation:** `/Users/abui/@code/sides-matching` (research repo). Port proven matching logic into this service incrementally — do not copy notebooks, one-off scripts, or experiment harnesses wholesale.
+
+## Target matching pipeline
+
+Primary production path (from `docs/md-xfeat-calibration.md` in sides-matching):
+
+1. **MegaDescriptor** — global cosine similarity on flipped query vs gallery embeddings.
+2. **MD shortlist** — top-N candidates per query.
+3. **XFeat** — local keypoint matching at 512×512 on shortlist pairs only.
+4. **Calibrated fusion (A CalShortlist)** — isotonic + PCHIP calibration on MD and XFeat scores, then average and rerank.
+
+Key source modules to adapt (into `app/services/`, not routers):
+
+| sides-matching | Purpose |
+| --- | --- |
+| `sides_matching/xfeat_matching.py` | XFeat load, feature extract, match counts |
+| `sides_matching/predictions.py` | MegaDescriptor embeddings |
+| `sides_matching/evaluation.py` | Bilateral identity filtering, retrieval metrics |
+| `scripts/compare_md_xfeat_cal_shortlist.py` | Calibrated shortlist fusion logic |
+
+LoMa, DeDoDe, and LoRA training paths are **research-only** unless explicitly requested.
+
+## Scaffold constraints
+
+- Follow layered architecture (`.cursor/rules/architecture.mdc`): routers stay thin; matching logic lives in services.
+- **Load XFeat once on app startup** (FastAPI lifespan) — expensive; inject via `Depends()`, never per-request init.
+- Persist global embeddings in Postgres via **pgvector**; cache XFeat keypoints/descriptors on disk or object storage as needed.
+- Settings for match threshold, shortlist N, image limits, and model paths belong in `app/core/config.py`.
+- Port behavior with tests first (`.cursor/rules/python-tdd.mdc`); reference sides-matching test cases in `tests/test_xfeat_matching.py` and `tests/test_calibration_split.py`.
+- New/changed endpoints require FE docs (`.cursor/rules/integration-docs.mdc`).
+
+## Out of scope for initial scaffold
+
+- Dockerizing the API (Postgres only in Compose; API runs locally via uvicorn).
+- Frontend, auth, Celery — add in later vertical slices.
+- Re-running paper benchmarks or committing large result CSVs from sides-matching.
