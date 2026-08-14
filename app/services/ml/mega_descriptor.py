@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import timm
 import torchvision.transforms as T
+from PIL import Image, ImageOps
 
 from app.core.config import Settings
 
@@ -45,3 +48,11 @@ class MegaDescriptorEmbedder:
         with torch.inference_mode():
             embeddings = self.backbone(images)
         return F.normalize(embeddings, dim=1)
+
+    def encode_path(self, path: Path, *, flip: bool = False) -> torch.Tensor:
+        pil_im = Image.open(path).convert("RGB")
+        if flip:
+            pil_im = ImageOps.mirror(pil_im)
+        tensor = self.transform(pil_im).unsqueeze(0).to(self.device)
+        return self.encode(tensor)[0]
+

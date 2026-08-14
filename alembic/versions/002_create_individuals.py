@@ -10,11 +10,14 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from pgvector.sqlalchemy import Vector
 
 revision: str = "002_individuals"
 down_revision: str | None = "001_enable_pgvector"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+
+EMBEDDING_DIM = 1536
 
 
 def upgrade() -> None:
@@ -47,6 +50,7 @@ def upgrade() -> None:
         sa.Column("side", sa.String(), nullable=False),
         sa.Column("storage_key", sa.String(), nullable=False),
         sa.Column("capture_date", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("embedding", Vector(EMBEDDING_DIM), nullable=True),
         sa.Column(
             "meta_created_at",
             sa.DateTime(timezone=True),
@@ -64,8 +68,17 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("turtle_id", "side", name="uq_turtle_photo_turtle_side"),
     )
+    op.create_index(
+        "ix_turtle_photo_embedding_hnsw",
+        "turtle_photo",
+        ["embedding"],
+        postgresql_using="hnsw",
+        postgresql_with={"m": 16, "ef_construction": 64},
+        postgresql_ops={"embedding": "vector_cosine_ops"},
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("ix_turtle_photo_embedding_hnsw", table_name="turtle_photo")
     op.drop_table("turtle_photo")
     op.drop_table("sea_turtle_profile")

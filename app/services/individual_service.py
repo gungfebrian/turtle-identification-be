@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -9,17 +10,33 @@ from app.core.exceptions import (
     IndividualNotFoundError,
     PhotoNotFoundError,
 )
+from app.core.ml_state import ModelRegistry
 from app.models.sea_turtle_profile import SeaTurtleProfile
 from app.repositories.individual_repository import IndividualRepository
 from app.schemas.enums import TurtleSide, TurtleSpecies
 from app.schemas.individuals import IndividualCreate, IndividualOut, IndividualUpdate, PhotoRefOut
+from app.services.ml.embedding_indexer import EmbeddingIndexer
+from app.services.ml.xfeat_cache import XFeatCache
 from app.services.photo_storage import PhotoStorage
 
 
 class IndividualService:
-    def __init__(self, db: Session, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Session,
+        settings: Settings,
+        registry: ModelRegistry | None = None,
+    ) -> None:
+        self._db = db
         self._repo = IndividualRepository(db)
         self._storage = PhotoStorage(settings)
+        self._settings = settings
+        self._registry = registry
+        self._indexer = (
+            EmbeddingIndexer(registry, XFeatCache(Path(settings.xfeat_cache_root), registry.xfeat))
+            if registry is not None
+            else None
+        )
 
     def create(self, payload: IndividualCreate) -> IndividualOut:
         if self._repo.get_by_id_include_deleted(payload.id) is not None:
@@ -95,6 +112,12 @@ class IndividualService:
             capture_date=now,
             existing=existing,
         )
+        if (
+            self._indexer is not None
+            and self._settings.ml_index_on_upload
+        ):
+            image_path = self._storage.absolute_path(storage_key)
+            self._indexer.index_photo(self._db, saved, image_path)
         return PhotoRefOut(
             url=f"/api/v1/individuals/{individual_id}/photos/{side.value}",
             capture_date=saved.capture_date,

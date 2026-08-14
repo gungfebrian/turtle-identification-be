@@ -26,6 +26,14 @@ class ImageTooLargeError(DomainError):
     pass
 
 
+class EmptyGalleryError(DomainError):
+    pass
+
+
+class CalibratorNotConfiguredError(DomainError):
+    pass
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(IndividualNotFoundError)
     async def individual_not_found_handler(
@@ -46,6 +54,19 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(InvalidImageError)
     async def invalid_image_handler(_request: Request, exc: InvalidImageError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc) or "Invalid image"})
+
+    @app.exception_handler(EmptyGalleryError)
+    async def empty_gallery_handler(_request: Request, _exc: EmptyGalleryError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": "Gallery is empty; index photos first"})
+
+    @app.exception_handler(CalibratorNotConfiguredError)
+    async def calibrator_not_configured_handler(
+        _request: Request, exc: CalibratorNotConfiguredError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": str(exc) or "Calibrators not configured"},
+        )
 
     @app.exception_handler(ImageTooLargeError)
     async def image_too_large_handler(_request: Request, exc: ImageTooLargeError) -> JSONResponse:

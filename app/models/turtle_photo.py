@@ -1,11 +1,14 @@
 import uuid
 from datetime import datetime
 
+import numpy as np
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 from app.models.meta import MetaTimestampsMixin
+EMBEDDING_DIM = 1536
 
 
 class TurtlePhoto(Base, MetaTimestampsMixin):
@@ -25,5 +28,9 @@ class TurtlePhoto(Base, MetaTimestampsMixin):
     side: Mapped[str] = mapped_column(String, nullable=False)
     storage_key: Mapped[str] = mapped_column(String, nullable=False)
     capture_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    embedding: Mapped[np.ndarray | None] = mapped_column(
+        Vector(EMBEDDING_DIM),
+        nullable=True,
+    )
 
     turtle: Mapped["SeaTurtleProfile"] = relationship("SeaTurtleProfile", back_populates="photos")

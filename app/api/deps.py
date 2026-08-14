@@ -25,3 +25,7 @@ def get_ml_models(request: Request) -> ModelRegistry:
     if registry is None:
         raise HTTPException(status_code=503, detail="ML models not loaded")
     return registry
+
+
+def get_optional_ml_models(request: Request) -> ModelRegistry | None:
+    return getattr(request.app.state, "ml", None)

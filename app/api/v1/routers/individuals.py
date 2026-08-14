@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, get_settings_dep
+from app.api.deps import get_db, get_optional_ml_models, get_settings_dep
 from app.core.config import Settings
+from app.core.ml_state import ModelRegistry
 from app.schemas.enums import TurtleSide, TurtleSpecies
 from app.schemas.individuals import (
     IndividualCreate,
@@ -22,8 +23,9 @@ router = APIRouter(prefix="/individuals", tags=["individuals"])
 def get_individual_service(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings_dep),
+    registry: ModelRegistry | None = Depends(get_optional_ml_models),
 ) -> IndividualService:
-    return IndividualService(db, settings)
+    return IndividualService(db, settings, registry)
 
 
 @router.post("", response_model=IndividualOut, status_code=201)
