@@ -2,6 +2,67 @@
 
 FastAPI backend for turtle identification. The API runs locally; only Postgres runs in Docker Compose.
 
+## How to run
+
+### First-time setup
+
+```bash
+cp .env.example .env
+uv sync --group dev
+./scripts/dev-up.sh
+uv run alembic upgrade head
+```
+
+Optional — pre-download ML weights before the first API start (avoids a long cold boot):
+
+```bash
+uv run python -c "
+import timm
+from scm_xfeat import XFeat
+timm.create_model('hf-hub:BVRA/MegaDescriptor-L-384', num_classes=0, pretrained=True)
+XFeat()
+print('Models cached.')
+"
+```
+
+### Start the API
+
+```bash
+uv run uvicorn app.main:app --reload --port 8000
+```
+
+On startup the API loads **MegaDescriptor** and **XFeat** when `ML_MODELS_ENABLED=true` (default). The first run downloads MegaDescriptor from HuggingFace; later starts use the cache. Expect a slower first boot.
+
+To skip model loading during local dev:
+
+```bash
+ML_MODELS_ENABLED=false uv run uvicorn app.main:app --reload --port 8000
+```
+
+### Verify
+
+```bash
+curl http://localhost:8000/health
+curl http://localhost:8000/api/v1/models/status
+open http://localhost:8000/docs
+uv run pytest
+```
+
+### Daily workflow
+
+After the first setup, you only need:
+
+```bash
+./scripts/dev-up.sh          # Postgres (skip if already running)
+uv run uvicorn app.main:app --reload --port 8000
+```
+
+Stop Postgres:
+
+```bash
+docker compose down
+```
+
 ## Prerequisites
 
 - Python 3.12+
@@ -25,73 +86,23 @@ FastAPI backend for turtle identification. The API runs locally; only Postgres r
 | pytest | 9.1.1 |
 | Docker image | pgvector/pgvector:0.8.6-pg17 |
 
-## Local development
+## Local development notes
 
-1. Copy environment variables:
+`./scripts/dev-up.sh` force-switches Docker to Colima, kills anything listening on `POSTGRES_PORT` (default 5432), restarts Colima if Docker breaks, then starts the Compose Postgres container on that port.
 
-```bash
-cp .env.example .env
-```
-
-2. Install dependencies:
-
-```bash
-uv sync --group dev
-```
-
-3. Start Postgres (force-switches Docker to Colima first):
-
-```bash
-./scripts/dev-up.sh
-```
-
-If you only need to point your shell at Colima:
+Manual Docker (without the script):
 
 ```bash
 source scripts/switch-docker.sh
-docker-compose up -d
+docker compose up -d
 ```
 
-4. Run migrations:
-
-```bash
-uv run alembic upgrade head
-```
-
-5. Start the API:
-
-```bash
-uv run uvicorn app.main:app --reload --port 8000
-```
-
-6. Verify:
-
-```bash
-curl http://localhost:8000/health
-open http://localhost:8000/docs
-uv run pytest
-```
-
-## ML models (startup)
-
-On startup the API loads **MegaDescriptor** (global embeddings via `timm`) and **XFeat** (local matching via `scm-xfeat`). Weights are cached after the first run; MegaDescriptor downloads from HuggingFace on first boot.
+### ML model settings
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ML_MODELS_ENABLED` | `true` | Set `false` to skip model load (faster dev/tests) |
 | `ML_DEVICE` | `auto` | `auto`, `cpu`, `cuda`, or `mps` |
-
-Pre-cache models (optional):
-
-```bash
-uv run python -c "
-import timm
-from scm_xfeat import XFeat
-timm.create_model('hf-hub:BVRA/MegaDescriptor-L-384', num_classes=0, pretrained=True)
-XFeat()
-print('Models cached.')
-"
-```
 
 ## Project layout
 

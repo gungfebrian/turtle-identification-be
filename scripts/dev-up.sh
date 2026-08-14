@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start local dev stack: force Colima, then Postgres (with port fallback).
+# Start local dev stack: force Colima, free the Postgres port, then start Postgres.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,31 +16,102 @@ if [ -f .env ]; then
 fi
 
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
+COLIMA_SOCKET="${HOME}/.colima/default/docker.sock"
 
 port_in_use() {
   lsof -i ":${1}" -sTCP:LISTEN >/dev/null 2>&1
 }
 
-start_postgres() {
-  local port="$1"
-  POSTGRES_PORT="${port}" docker-compose up -d
+ensure_docker() {
+  if docker info >/dev/null 2>&1; then
+    return 0
+  fi
+
+  echo "Docker unreachable after freeing port; restarting Colima..."
+  colima start
+  export DOCKER_HOST="unix://${COLIMA_SOCKET}"
+
+  if ! docker info >/dev/null 2>&1; then
+    echo "error: Docker daemon still unreachable at ${DOCKER_HOST}" >&2
+    exit 1
+  fi
 }
 
+stop_docker_on_port() {
+  local port="$1"
+  local container_ids=""
+
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    container_ids="${container_ids} ${line%% *}"
+  done < <(docker ps --format '{{.ID}} {{.Ports}}' 2>/dev/null | grep -E "0\.0\.0\.0:${port}->|:::${port}->" || true)
+
+  if [ -n "${container_ids// /}" ]; then
+    echo "Stopping Docker containers on port ${port}..."
+    # shellcheck disable=SC2086
+    docker stop ${container_ids} >/dev/null 2>&1 || true
+  fi
+}
+
+stop_colima_vm_postgres() {
+  if ! command -v colima >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! colima status 2>&1 | grep -q "colima is running"; then
+    return 0
+  fi
+
+  echo "Stopping Postgres inside Colima VM (if running)..."
+  colima ssh -- bash -lc 'pkill -x postgres 2>/dev/null || true' 2>/dev/null || true
+}
+
+kill_port_listeners() {
+  local port="$1"
+  if ! port_in_use "${port}"; then
+    return 0
+  fi
+
+  echo "Port ${port} is in use; stopping listeners..."
+  local pids
+  pids="$(lsof -ti ":${port}" -sTCP:LISTEN 2>/dev/null || true)"
+  if [ -z "${pids}" ]; then
+    echo "error: port ${port} appears in use but no listener PIDs found" >&2
+    exit 1
+  fi
+
+  # shellcheck disable=SC2086
+  kill ${pids} 2>/dev/null || true
+  sleep 1
+
+  if port_in_use "${port}"; then
+    # shellcheck disable=SC2086
+    kill -9 ${pids} 2>/dev/null || true
+    sleep 1
+  fi
+}
+
+free_port() {
+  local port="$1"
+
+  stop_docker_on_port "${port}"
+  stop_colima_vm_postgres
+  kill_port_listeners "${port}"
+  ensure_docker
+
+  if port_in_use "${port}"; then
+    echo "error: port ${port} still in use after kill attempt" >&2
+    lsof -i ":${port}" -sTCP:LISTEN >&2 || true
+    exit 1
+  fi
+}
+
+echo "Stopping any existing Compose Postgres..."
+docker-compose down --remove-orphans 2>/dev/null || true
+
+free_port "${POSTGRES_PORT}"
+
 echo "Starting Postgres on port ${POSTGRES_PORT}..."
-if start_postgres "${POSTGRES_PORT}" 2>/tmp/turtle-dev-up.log; then
-  :
-elif grep -q "port is already allocated" /tmp/turtle-dev-up.log && [ "${POSTGRES_PORT}" = "5432" ]; then
-  echo "Port 5432 is in use; retrying on 5433..."
-  POSTGRES_PORT=5433
-  start_postgres "${POSTGRES_PORT}"
-  echo ""
-  echo "Update your .env:"
-  echo "  POSTGRES_PORT=5433"
-  echo "  DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5433/turtle_identification_api"
-else
-  cat /tmp/turtle-dev-up.log >&2
-  exit 1
-fi
+POSTGRES_PORT="${POSTGRES_PORT}" docker-compose up -d
 
 echo "Waiting for Postgres to become healthy..."
 for _ in $(seq 1 30); do

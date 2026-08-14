@@ -16,7 +16,7 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def get_ml_models(request: Request) -> ModelRegistry:
-    registry = request.app.state.ml
+    registry = getattr(request.app.state, "ml", None)
     if registry is None:
         raise HTTPException(status_code=503, detail="ML models not loaded")
     return registry
