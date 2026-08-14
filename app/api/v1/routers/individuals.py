@@ -1,0 +1,108 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi.responses import Response
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db, get_settings_dep
+from app.core.config import Settings
+from app.schemas.enums import TurtleSide, TurtleSpecies
+from app.schemas.individuals import (
+    IndividualCreate,
+    IndividualListOut,
+    IndividualOut,
+    IndividualUpdate,
+    PhotoRefOut,
+)
+from app.services.individual_service import IndividualService
+
+router = APIRouter(prefix="/individuals", tags=["individuals"])
+
+
+def get_individual_service(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings_dep),
+) -> IndividualService:
+    return IndividualService(db, settings)
+
+
+@router.post("", response_model=IndividualOut, status_code=201)
+def create_individual(
+    payload: IndividualCreate,
+    service: IndividualService = Depends(get_individual_service),
+) -> IndividualOut:
+    return service.create(payload)
+
+
+@router.get("", response_model=IndividualListOut)
+def list_individuals(
+    q: str | None = Query(default=None),
+    species: TurtleSpecies | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    service: IndividualService = Depends(get_individual_service),
+) -> IndividualListOut:
+    items, total = service.list_individuals(q=q, species=species, limit=limit, offset=offset)
+    return IndividualListOut(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get("/{individual_id}", response_model=IndividualOut)
+def get_individual(
+    individual_id: UUID,
+    service: IndividualService = Depends(get_individual_service),
+) -> IndividualOut:
+    return service.get(individual_id)
+
+
+@router.patch("/{individual_id}", response_model=IndividualOut)
+def update_individual(
+    individual_id: UUID,
+    payload: IndividualUpdate,
+    service: IndividualService = Depends(get_individual_service),
+) -> IndividualOut:
+    return service.update(individual_id, payload)
+
+
+@router.delete("/{individual_id}", status_code=204)
+def delete_individual(
+    individual_id: UUID,
+    service: IndividualService = Depends(get_individual_service),
+) -> Response:
+    service.delete(individual_id)
+    return Response(status_code=204)
+
+
+@router.put("/{individual_id}/photos/{side}", response_model=PhotoRefOut)
+async def upload_photo(
+    individual_id: UUID,
+    side: TurtleSide,
+    file: UploadFile = File(...),
+    service: IndividualService = Depends(get_individual_service),
+) -> PhotoRefOut:
+    data = await file.read()
+    return service.upload_photo(
+        individual_id,
+        side,
+        content_type=file.content_type,
+        data=data,
+    )
+
+
+@router.get("/{individual_id}/photos/{side}")
+def get_photo(
+    individual_id: UUID,
+    side: TurtleSide,
+    service: IndividualService = Depends(get_individual_service),
+) -> Response:
+    data, content_type = service.get_photo_file(individual_id, side)
+    return Response(content=data, media_type=content_type)
+
+
+@router.delete("/{individual_id}/photos/{side}", status_code=204)
+def delete_photo(
+    individual_id: UUID,
+    side: TurtleSide,
+    service: IndividualService = Depends(get_individual_service),
+) -> Response:
+    service.delete_photo(individual_id, side)
+    return Response(status_code=204)

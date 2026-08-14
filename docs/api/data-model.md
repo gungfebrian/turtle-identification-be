@@ -39,11 +39,10 @@ The animal's identity — fields that do not change between sightings.
 | `name` | text | no | Display label, e.g. `Turtle #001` |
 | `species` | enum | no | See `TurtleSpecies` |
 | `sex` | enum | no | See `TurtleSex`; defaults to `unknown` |
-| `behavior` | text | yes | Free text |
-| `notes` | text | yes | Long-lived remarks about the individual |
-| `first_seen_date` | timestamptz | no | |
-| `created_at` | timestamptz | no | |
-| `updated_at` | timestamptz | no | |
+| `first_seen_date` | timestamptz | no | Server-assigned on create |
+| `meta_created_at` | timestamptz | no | Server bookkeeping |
+| `meta_edited_at` | timestamptz | no | Server bookkeeping |
+| `meta_deleted_at` | timestamptz | yes | Soft-delete tombstone |
 
 ### Derived — do not store
 
@@ -83,10 +82,12 @@ One encounter. Everything that can differ between two sightings lives here.
 | `suspected_cause` | text | yes | Only when `status_kind = 'deceased'` |
 | `status_other` | text | yes | Only when `status_kind = 'other'` |
 | `body_condition` | enum | yes | See `BodyCondition` |
-| `notes` | text | yes | |
+| `behavior` | text | yes | Per-encounter; from New Individual form |
+| `notes` | text | yes | Per-encounter remarks |
 | `recorded_by` | text/UUID | yes | User who logged it |
-| `created_at` | timestamptz | no | |
-| `updated_at` | timestamptz | no | |
+| `meta_created_at` | timestamptz | no | Server bookkeeping |
+| `meta_edited_at` | timestamptz | no | Server bookkeeping |
+| `meta_deleted_at` | timestamptz | yes | Soft-delete tombstone |
 
 ### `turtle_id` is nullable on purpose
 
@@ -133,6 +134,9 @@ An observed feature on the body — a scratch, missing flipper, barnacles.
 | `severity` | enum | no | See `Severity` |
 | `notes` | text | yes | |
 | `is_permanent` | bool | no | Default `false` |
+| `meta_created_at` | timestamptz | no | Server bookkeeping |
+| `meta_edited_at` | timestamptz | no | Server bookkeeping |
+| `meta_deleted_at` | timestamptz | yes | Soft-delete tombstone |
 
 ### `is_permanent` does double duty
 
@@ -171,7 +175,10 @@ These are the photo-ID fingerprint (left and right head scutes) used for matchin
 | `turtle_id` | UUID | no | FK → `sea_turtle_profile.id` |
 | `side` | enum | no | `left` \| `right` |
 | `storage_key` | text | no | Object-store path |
-| `capture_date` | timestamptz | no | |
+| `capture_date` | timestamptz | no | When the photo was taken |
+| `meta_created_at` | timestamptz | no | Server bookkeeping |
+| `meta_edited_at` | timestamptz | no | Server bookkeeping |
+| `meta_deleted_at` | timestamptz | yes | Soft-delete tombstone |
 
 ### `log_photo` — encounter photos
 
@@ -181,7 +188,10 @@ These are the photo-ID fingerprint (left and right head scutes) used for matchin
 | `log_id` | UUID | no | FK → `turtle_log.id` |
 | `marking_id` | UUID | yes | FK → `body_marking.id` when the photo evidences a specific marking |
 | `storage_key` | text | no | |
-| `capture_date` | timestamptz | no | |
+| `capture_date` | timestamptz | no | When the photo was taken |
+| `meta_created_at` | timestamptz | no | Server bookkeeping |
+| `meta_edited_at` | timestamptz | no | Server bookkeeping |
+| `meta_deleted_at` | timestamptz | yes | Soft-delete tombstone |
 
 `marking_id` matters: "the flipper is scratched" is a subjective judgement that varies
 by observer and cannot be re-assessed later. A photo attached to that specific marking
@@ -249,6 +259,9 @@ tags, and you will need to exchange data with organisations that use them.
 | `tag_type` | enum | no | `flipper_left`, `flipper_right`, `pit` |
 | `applied_date` | timestamptz | no | |
 | `is_lost` | bool | no | Default `false` |
+| `meta_created_at` | timestamptz | no | Server bookkeeping |
+| `meta_edited_at` | timestamptz | no | Server bookkeeping |
+| `meta_deleted_at` | timestamptz | yes | Soft-delete tombstone |
 
 A table rather than a column on the profile: tags get shed and replaced, so you need
 history, and one turtle can carry several at once.
@@ -276,9 +289,13 @@ them.
 
 ### Sync bookkeeping
 
-Offline-first clients need `created_at` / `updated_at` on every table, and
-last-write-wins conflict handling keyed on `updated_at`. Consider `deleted_at` for
-soft deletes so a delete made offline can propagate.
+Every SQL table has **`meta_created_at`**, **`meta_edited_at`**, and **`meta_deleted_at`**
+(server-managed; see `.cursor/rules/entity-timestamps.mdc`). Offline-first clients use
+last-write-wins conflict handling keyed on `meta_edited_at`. Soft deletes set
+`meta_deleted_at` so a delete made offline can propagate.
+
+Domain event times (`turtle_log.timestamp`, `capture_date`, `first_seen_date`) are
+separate from meta columns — never use `meta_created_at` as the encounter time.
 
 ---
 

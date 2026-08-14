@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     xfeat_square_size: int = 512
     xfeat_min_cossim: float = 0.82
 
+    media_root: str = ".data/media"
+    max_image_bytes: int = 10 * 1024 * 1024
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:

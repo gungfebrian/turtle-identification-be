@@ -1,0 +1,40 @@
+---
+description: Every SQL table must have meta_created_at, meta_edited_at, and meta_deleted_at — domain times use separate column names
+alwaysApply: true
+---
+
+# Entity meta timestamps
+
+Every persisted SQL table in this project MUST have these three columns:
+
+| Column | Type | Null | Purpose |
+|--------|------|------|---------|
+| `meta_created_at` | `timestamptz` | no | Server set on insert |
+| `meta_edited_at` | `timestamptz` | no | Server set on insert; bumped on update |
+| `meta_deleted_at` | `timestamptz` | yes | Set on soft-delete |
+
+No parent, child, or join table is exempt. Starts with `sea_turtle_profile` and `turtle_photo`; later `turtle_log`, `log_photo`, `body_marking`, `turtle_tag`, etc.
+
+## Implementation
+
+- Inherit `MetaTimestampsMixin` from `app/models/meta.py` on every ORM model.
+- Alembic revisions that create a table without these three columns are incomplete.
+- Do not use `created_at`, `updated_at`, or `deleted_at` as bookkeeping names.
+
+## Domain times (separate from meta)
+
+Domain event times keep their own names — never prefix them with `meta_`:
+
+| Column | Entity | Meaning |
+|--------|--------|---------|
+| `timestamp` | `turtle_log` | When the encounter happened (not when synced) |
+| `capture_date` | `turtle_photo` | When the photo was taken |
+| `first_seen_date` | `sea_turtle_profile` | First sighting (server-assigned on create) |
+
+Never use `meta_created_at` as the encounter time or photo capture time.
+
+## API
+
+- `meta_created_at` and `meta_edited_at` are returned on `*Out` schemas.
+- Create/patch request bodies must NOT accept `meta_*` fields (server-managed).
+- Soft-delete filters use `meta_deleted_at IS NULL`.
