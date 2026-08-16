@@ -83,13 +83,15 @@ The published image is **backend only** (`linux/amd64`). MiewID weights live on 
 Image: [`ghcr.io/abui-am/turtle-identification-be`](https://github.com/abui-am/turtle-identification-be/pkgs/container/turtle-identification-be)
 
 ```bash
-# GHCR packages are private if the repo is private — log in first
+# GHCR packages start private even when the git repo is public — log in first
 echo "$GITHUB_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
 
 docker pull ghcr.io/abui-am/turtle-identification-be:latest
 ```
 
 `GITHUB_TOKEN` needs `read:packages` (a classic PAT, or `gh auth token` after `gh auth login`).
+
+If pull prints **`denied`**: you are not logged in, **or the image has not been published yet**. GHCR returns `denied` (not `not found`) to anonymous clients. After the first `docker push`, open [package settings](https://github.com/users/abui-am/packages/container/turtle-identification-be/settings) and set visibility to **Public** if anonymous pulls should work.
 
 Tags:
 
