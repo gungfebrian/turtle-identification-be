@@ -1,23 +1,6 @@
 # Same-side matching findings (Aug 2026)
 
-Eval protocol used throughout this note (unless stated otherwise):
-
-- **Same-side only** — query `left` searches gallery `left` (no opposite-side, no query flip)
-- **Split** — `one_per_side` seed=0: gallery = val L+R, query = test L+R
-- **Bbox crop** — Wildlife head box when the pack has one (Amvrakikos, Zakynthos); Reunion files are already head crops
-- **Shortlist** — top N = \mathrm{round}(0.4 \times n_{\text{same-side}}) by the global embedder
-- **Metric** — closed-set **identity top-1** (correct turtle at rank 1), not fused-score magnitude
-
-Scripts: `scripts/eval_miewid_xfeat.py`. LighterGlue CalShortlist:
-
-```bash
-uv run python scripts/eval_miewid_xfeat.py \
-  --datasets ReunionHawksbill ReunionGreen Amvrakikos Zakynthos \
-  --data-dir /Users/abui/@code/sides-matching/data \
-  --only-cal-shortlist --bbox-crop --shortlist-fraction 0.4
-```
-
-**Production `/api/v1/match` uses MiewID-msv3 + XFeat LighterGlue CalShortlist.**
+**Production `/api/v1/match` uses MiewID-msv3 + XFeat LighterGlue CalShortlist.** Numbers below use the [Test methodology](#test-methodology) unless a table says otherwise.
 
 ---
 
@@ -28,6 +11,122 @@ On this same-side protocol, **MegaDescriptor-L-384 is a weak global ranker**. **
 That two-stage shape (global shortlist, then a learned local matcher) is the same class of pipeline [Yesharim et al. (2026)](https://www.sciencedirect.com/science/article/pii/S1574954126003493) used for Hula painted-frog photo-ID. Their numbers do **not** transfer: on frogs, zero-shot local matching dominates MiewID; on these turtle packs, MiewID is already strong and local matching only pays after calibration (see [Related literature](#related-literature-yesharim-et-al-2026)).
 
 For **two photos of the same turtle** (`POST /api/v1/match/pair`), the closed-set winner is **rank-1 agree, else the higher-confidence rank-1**. Unique top-5 overlap looks like a rescue and **loses** accuracy on Reunion Hawksbill (see [Dual L+R pair matching](#dual-lr-pair-matching)).
+
+---
+
+## Test methodology
+
+Script: `scripts/eval_miewid_xfeat.py` (`split_calibration_one_per_side` in `scripts/eval_reunion_green.py`). Packs live under `sides-matching/data/` (`ReunionTurtles/`, `AmvrakikosTurtles/`, `ZakynthosTurtles/`).
+
+The question is: **given one same-side head photo of a turtle that is already in a small closed gallery, how often is that turtle rank-1?** That is the `/api/v1/match` setting (known individuals, one profile). It is not opposite-profile re-ID and not open-set rejection.
+
+### Protocol at a glance
+
+
+| Knob | This eval |
+| ---- | --------- |
+| Task | Same-side photo-ID (`flip=False`) |
+| Inclusion | Bilateral IDs only (≥1 left and ≥1 right) |
+| Split | `one_per_side` **seed=0**: gallery = 1L+1R per ID; queries = remaining photos |
+| Crop | Wildlife head bbox if the pack has one; else the file as stored |
+| Shortlist | N = \mathrm{round}(0.4 \times n_{\text{same-side}}) by MiewID cosine |
+| Local | XFeat 512×512; LighterGlue on top 800 keypoints (`min_conf=0.1`); score = match count |
+| Fusion | Isotonic + PCHIP on each stream, then f = \tfrac12(\hat p_{\mathrm{MiewID}} + \hat p_{\mathrm{LG}}) on the shortlist |
+| Metric | Closed-set **identity top-1** (true turtle at rank 1) |
+
+
+### Packs
+
+`filter_bilateral_df` drops any identity that lacks both sides. After that filter, each pack is a **4-photo ID** set (2 left + 2 right): one of each side goes to the gallery, the other of each side is a query.
+
+
+| Dataset | Species | IDs | Gallery (1L+1R) | Same-side n | N (40%) | Queries |
+| ------- | ------- | --- | --------------- | ----------- | ------- | ------- |
+| Reunion Hawksbill | Hawksbill | 34 | 68 | 34 | 14 | 68 |
+| Reunion Green | Green | 50 | 100 | 50 | 20 | 100 |
+| Amvrakikos | Loggerhead | 50 | 100 | 50 | 20 | 100 |
+| Zakynthos | Loggerhead | 40 | 80 | 40 | 16 | 80 |
+
+
+Reunion files are already head crops (no bbox column). Amvrakikos / Zakynthos are boat / beach frames; `--bbox-crop` (default on) uses the Wildlife head box from `annotations.csv` / `bbox.csv` before MiewID and XFeat. `kepala.pt` is not used.
+
+### Split (`one_per_side`, seed=0)
+
+For each identity, `numpy.random.default_rng(0)` picks **one left** and **one right** photo for the gallery (val). Every other photo of that identity is a test query. The query file is never in the gallery.
+
+Consequences, by construction:
+
+- Same-side gallery size equals the number of identities.
+- Each query has **exactly one** same-side true match (that identity’s val photo on the same side).
+- Every query identity is in the gallery (**closed-set**). There is no “unknown turtle” class.
+- Left and right never compete: a left query only sees left gallery photos (`_same_side_indices`).
+
+`--max-queries 20` keeps the first 20 test indices after this split (dataframe order, not a new sample). `--max-identities K` truncates to the first K identity names **before** the split (Green-20 dual smoke).
+
+### Per-query pipeline
+
+Backbones stay frozen. Only the calibrator is fit.
+
+1. **Crop** to bbox if present, then encode. No query flip.
+2. **MiewID-msv3** (`conservationxlabs/miewid-msv3`, 440×440, L2-normalized). Score = cosine vs every same-side gallery vector.
+3. **Shortlist** the top N gallery photos by that cosine.
+4. **XFeat** keypoints/descriptors at 512×512 (`xfeat_top_k=4096`). **LighterGlue** matches the top 800 keypoints by XFeat score; count of matches with confidence ≥ 0.1 is the local score. Raw **MNN** (`min_cossim=0.82`) is the ablation, not the production path.
+5. **Calibrate** MiewID cosine and local counts separately (isotonic regression + PCHIP, WildFusion / A CalShortlist).
+6. **Fuse** only on the shortlist: f = 0.5(\hat p_{\mathrm{MiewID}} + \hat p_{\mathrm{local}}). Candidates outside N are not fused and cannot outrank anyone in the shortlist.
+7. **Collapse to identity** (max fused per turtle). Same-side val has one photo per ID, so this is a no-op here; it matches the API’s individual ranking.
+
+MiewID-only and MD-only top-1 rank the **full** same-side gallery (no N cutoff). Fusion cannot recover a true ID that the global model did not place in the top 40%.
+
+MegaDescriptor-L-384 columns used the same split, crop, shortlist fraction, and metric, with MD cosine as the global score. The current `--only-cal-shortlist` path does not re-run MD (the production loader no longer ships it).
+
+### Calibrator fit
+
+Two different fits appear in the tables. Do not mix them.
+
+**Mi+LG cal (headline numbers)** — **leave-one-query-out** on that pack’s test set. For query i, `fit_calibrator_bundle` sees every other query’s pairs: full same-side MiewID (score, same-ID) and LighterGlue shortlist (count, same-ID). Query i is scored with that bundle. The query itself is never in its own fit. Other test queries from the **same pack** are.
+
+**MiCal (MNN)** — one **pre-fit** bundle from Reunion Green + Hawksbill labeled pairs (`scripts/export_miewid_calibration_pairs.py` + `fit_miewid_calibrators.py`), then applied to every test query. That is closer to production (`CALIBRATOR_DIR`), except the export now uses LighterGlue counts; the MNN column used the older MNN npz.
+
+LOO is slightly optimistic vs a frozen production pickle (it can adapt to the pack’s score scale). It is the right way to ask “does calibrated LG help **on this pack**?” without leaking the query. It is **not** a test of calibrators trained on Reunion and shipped to Amvrakikos.
+
+### Metrics
+
+- **Identity top-1** — fraction of queries whose rank-1 **turtle** is the true ID. Primary number in every full-pack table.
+- **Identity top-5** — true ID anywhere in the top 5. Reported only on the n=20 smoke (`--max-queries 20`). Full-pack tables are top-1 only.
+- **Not a metric** — fused-score magnitude, rival-margin `confidence`, or raw LG/MNN count. Those are rank keys / UI, not accuracy.
+- **Dual L+R** — identities that have **both** a test left and a test right. Each photo still runs the same-side protocol; a combine rule emits **one guess per turtle**. Accuracy is pair-level top-1, not the mean of two photo top-1s. Rules and Hawksbill case dump: [Dual L+R pair matching](#dual-lr-pair-matching).
+
+A method that ranks the true photo #2 and another turtle #1 is a miss, even if the fused score looks high.
+
+### Eval vs production `/api/v1/match`
+
+
+| Knob | This eval | Live API |
+| ---- | --------- | -------- |
+| Gallery | Val 1L+1R per ID | Every indexed same-side photo |
+| True matches per query | Exactly 1 | 0..many |
+| Calibrator | LOO on in-pack test queries (LG tables) | One Reunion pickle on disk |
+| Head crop | `--bbox-crop` | Not applied (open item) |
+| Query flip | `False` | `MATCH_QUERY_FLIP=false` |
+| Shortlist fraction | 0.4 | `MATCH_SHORTLIST_FRACTION=0.4` |
+
+
+Closed-set top-1 on a 34–50 ID val gallery is **easier** than a large production catalog and **harder** than searching a gallery that still contains the query’s own extra photos. Use it to pick a method, not as a promised field accuracy.
+
+### Reproduce
+
+LighterGlue CalShortlist + dual L+R dump (full packs):
+
+```bash
+uv run python scripts/eval_miewid_xfeat.py \
+  --datasets ReunionHawksbill ReunionGreen Amvrakikos Zakynthos \
+  --data-dir /Users/abui/@code/sides-matching/data \
+  --only-cal-shortlist --bbox-crop --shortlist-fraction 0.4
+```
+
+Top-5 smoke: add `--max-queries 20`. Dual-only Hawksbill/Green: drop Amvrakikos and Zakynthos from `--datasets`.
+
+Runtime numbers are wall-clock on this Mac (`ML_DEVICE=auto` → **MPS**). Leave-one-query-out fit runs **after** the per-query timer.
 
 ---
 
@@ -128,7 +227,7 @@ Reproduce their table (not ours):
 
 ## Results
 
-Columns:
+Same protocol as [Test methodology](#test-methodology). Columns:
 
 
 | Label         | Method                                                                             |
@@ -183,7 +282,7 @@ LighterGlue score scale (shortlist pairs): same-ID median ~204–218, different-
 
 ## Dual L+R pair matching
 
-Same CalShortlist protocol as above. Each identity is queried **twice** (held-out test left + test right); each photo searches its **same-side** val gallery. Metric is closed-set **identity top-1 of the pair prediction** (one guess per turtle), not per-photo top-1.
+Same CalShortlist protocol as [Test methodology](#test-methodology). Each identity is queried **twice** (held-out test left + test right); each photo searches its **same-side** val gallery. Metric is closed-set **identity top-1 of the pair prediction** (one guess per turtle), not per-photo top-1.
 
 This is the `/api/v1/match/pair` setting: two independent searches, then a combine rule. 16 Aug 2026.
 
