@@ -8,10 +8,10 @@ from app.services.ml.diagnostics import check_models
 
 
 def _ok_registry() -> ModelRegistry:
-    mega_descriptor = MagicMock()
-    mega_descriptor.device = torch.device("cpu")
-    mega_descriptor.img_size = 384
-    mega_descriptor.encode.return_value = F.normalize(torch.ones(1, 1536), dim=1)
+    miewid = MagicMock()
+    miewid.device = torch.device("cpu")
+    miewid.img_size = 440
+    miewid.encode.return_value = F.normalize(torch.ones(1, 2152), dim=1)
 
     xfeat = MagicMock()
     xfeat.device = torch.device("cpu")
@@ -22,7 +22,7 @@ def _ok_registry() -> ModelRegistry:
     ]
 
     return ModelRegistry(
-        mega_descriptor=mega_descriptor,
+        miewid=miewid,
         xfeat=xfeat,
         device=torch.device("cpu"),
     )
@@ -33,19 +33,19 @@ def test_check_models_returns_ok_for_healthy_registry():
 
     assert result.status == "ok"
     assert result.device == "cpu"
-    assert result.mega_descriptor.status == "ok"
-    assert result.mega_descriptor.embedding_dim == 1536
+    assert result.miewid.status == "ok"
+    assert result.miewid.embedding_dim == 2152
     assert result.xfeat.status == "ok"
     assert result.xfeat.keypoints_detected == 3
 
 
-def test_check_models_reports_mega_descriptor_failure():
+def test_check_models_reports_miewid_failure():
     registry = _ok_registry()
-    registry.mega_descriptor.encode.side_effect = RuntimeError("boom")
+    registry.miewid.encode.side_effect = RuntimeError("boom")
 
     result = check_models(registry)
 
     assert result.status == "error"
-    assert result.mega_descriptor.status == "error"
-    assert result.mega_descriptor.detail == "boom"
+    assert result.miewid.status == "error"
+    assert result.miewid.detail == "boom"
     assert result.xfeat.status == "ok"

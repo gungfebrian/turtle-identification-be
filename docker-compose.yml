@@ -20,5 +20,40 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${API_IMAGE:-ghcr.io/abui-am/turtle-identification-be:latest}
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-turtle_identification_api}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      ML_DEVICE: ${ML_DEVICE:-cpu}
+      ML_MODELS_ENABLED: ${ML_MODELS_ENABLED:-true}
+      HF_HOME: /data/models/hf
+      TORCH_HOME: /data/models/torch
+      XDG_CACHE_HOME: /data/models/cache
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      MEDIA_ROOT: /data/media
+      XFEAT_CACHE_ROOT: /data/xfeat_cache
+      CALIBRATOR_DIR: /data/models/calibrators/miewid
+      MIEWID_CALIBRATOR_DIR: /data/models/calibrators/miewid
+      MATCH_SHORTLIST_FRACTION: ${MATCH_SHORTLIST_FRACTION:-0.4}
+      MATCH_QUERY_FLIP: ${MATCH_QUERY_FLIP:-false}
+      MATCH_MIN_FUSED_SCORE: ${MATCH_MIN_FUSED_SCORE:-0.03}
+      ML_INDEX_ON_UPLOAD: ${ML_INDEX_ON_UPLOAD:-true}
+      MAX_IMAGE_BYTES: ${MAX_IMAGE_BYTES:-10485760}
+    volumes:
+      - ${MODEL_DIR:-./.data/models}:/data/models
+      - ${MEDIA_DIR:-./.data/media}:/data/media
+      - ${XFEAT_CACHE_DIR:-./.data/xfeat_cache}:/data/xfeat_cache
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres_data:

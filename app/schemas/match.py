@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from app.schemas.enums import TurtleSide
 
@@ -12,12 +12,15 @@ class MatchQueryOut(BaseModel):
 
 class MatchCandidateOut(BaseModel):
     individual_id: UUID
+    name: str
+    species: str
     rank: int
     fused_score: float
-    md_score: float
-    md_calibrated: float
-    xfeat_match_count: int
-    xfeat_calibrated: float
+    confidence: float
+    global_score: float
+    global_calibrated: float
+    local_match: int
+    local_calibrated: float
     matched_photo_id: UUID
     matched_photo_side: str
     above_threshold: bool
@@ -39,8 +42,19 @@ class CompareMatchIn(BaseModel):
 
 
 class CompareMatchOut(BaseModel):
-    md_score: float
-    xfeat_match_count: int
+    global_score: float
+    local_match: int
     fused_score: float
-    md_calibrated: float
-    xfeat_calibrated: float
+    global_calibrated: float
+    local_calibrated: float
+
+
+class DualMatchResultOut(BaseModel):
+    method: str = "cal_shortlist_pair"
+    photo_a: MatchResultOut
+    photo_b: MatchResultOut
+    agreed: bool
+    individual_id: UUID | None = None
+    name: str | None = None
+    species: str | None = None
+    confidence: float

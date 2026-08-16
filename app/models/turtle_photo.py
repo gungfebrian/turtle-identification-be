@@ -8,7 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 from app.models.meta import MetaTimestampsMixin
-EMBEDDING_DIM = 1536
+EMBEDDING_DIM = 2152
 
 
 class TurtlePhoto(Base, MetaTimestampsMixin):

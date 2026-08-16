@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 import torch
 from PIL import Image
 
@@ -55,6 +56,79 @@ def test_xfeat_resize_tag():
     assert xfeat_resize_tag(max_size=None, square_size=None) == "native"
 
 
+def _matcher_without_model() -> XFeatMatcher:
+    matcher = XFeatMatcher.__new__(XFeatMatcher)
+    matcher.device = torch.device("cpu")
+    matcher.square_size = 512
+    matcher.max_size = None
+    matcher.lighterglue_top_k = 800
+    matcher._lighterglue = None
+    return matcher
+
+
+def test_match_count_lighterglue_returns_zero_when_empty():
+    matcher = _matcher_without_model()
+    empty = XFeatImageFeatures(
+        keypoints=torch.zeros(0, 2),
+        descriptors=torch.zeros(0, 64),
+        scores=torch.zeros(0),
+    )
+    other = _fake_features("a")
+    assert matcher.match_count_lighterglue(empty, other) == 0
+    assert matcher.match_count_lighterglue(other, empty) == 0
+
+
+def test_match_count_lighterglue_counts_glue_matches():
+    matcher = _matcher_without_model()
+    glue = MagicMock()
+    glue.return_value = {"matches": [torch.tensor([[0, 1], [1, 0], [2, 2]])]}
+    matcher._lighterglue = glue
+
+    left = XFeatImageFeatures(
+        keypoints=torch.tensor([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]),
+        descriptors=torch.ones(3, 64),
+        scores=torch.ones(3),
+    )
+    right = XFeatImageFeatures(
+        keypoints=torch.tensor([[3.0, 3.0], [4.0, 4.0], [5.0, 5.0]]),
+        descriptors=torch.ones(3, 64),
+        scores=torch.ones(3),
+    )
+
+    assert matcher.match_count_lighterglue(left, right) == 3
+    glue.assert_called_once()
+    payload = glue.call_args.args[0]
+    assert payload["keypoints0"].shape == (1, 3, 2)
+    assert payload["descriptors1"].shape == (1, 3, 64)
+    assert torch.equal(payload["image_size0"], torch.tensor([[512, 512]]))
+
+
+def test_match_count_lighterglue_keeps_highest_scoring_keypoints():
+    matcher = _matcher_without_model()
+    matcher.lighterglue_top_k = 2
+    glue = MagicMock()
+    glue.return_value = {"matches": [torch.tensor([[0, 0]])]}
+    matcher._lighterglue = glue
+
+    left = XFeatImageFeatures(
+        keypoints=torch.tensor([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]]),
+        descriptors=torch.arange(4).float().unsqueeze(1).expand(4, 64),
+        scores=torch.tensor([0.1, 0.9, 0.2, 0.8]),
+    )
+    right = XFeatImageFeatures(
+        keypoints=torch.tensor([[10.0, 0.0], [11.0, 1.0], [12.0, 2.0], [13.0, 3.0]]),
+        descriptors=torch.arange(4, 8).float().unsqueeze(1).expand(4, 64),
+        scores=torch.tensor([0.05, 0.4, 0.95, 0.3]),
+    )
+
+    matcher.match_count_lighterglue(left, right)
+    payload = glue.call_args.args[0]
+    assert payload["keypoints0"].shape == (1, 2, 2)
+    assert payload["keypoints1"].shape == (1, 2, 2)
+    assert torch.equal(payload["keypoints0"][0], torch.tensor([[1.0, 1.0], [3.0, 3.0]]))
+    assert torch.equal(payload["keypoints1"][0], torch.tensor([[12.0, 2.0], [11.0, 1.0]]))
+
+
 def test_load_xfeat_image_square_vs_native(tmp_path: Path):
     path = tmp_path / "im.png"
     Image.new("RGB", (800, 600), color=(10, 20, 30)).save(path)
@@ -68,3 +142,28 @@ def test_load_xfeat_image_square_vs_native(tmp_path: Path):
     )
     assert square.shape == (1, 3, 512, 512)
     assert native.shape == (1, 3, 600, 800)
+
+
+def test_match_lighterglue_returns_keypoint_pairs():
+    matcher = _matcher_without_model()
+    glue = MagicMock()
+    glue.return_value = {
+        "matches": [torch.tensor([[0, 1], [2, 0]])],
+        "scores": [torch.tensor([0.9, 0.4])],
+    }
+    matcher._lighterglue = glue
+    left = XFeatImageFeatures(
+        keypoints=torch.tensor([[0.0, 0.0], [1.0, 1.0], [10.0, 20.0]]),
+        descriptors=torch.ones(3, 64),
+        scores=torch.ones(3),
+    )
+    right = XFeatImageFeatures(
+        keypoints=torch.tensor([[3.0, 3.0], [4.0, 5.0], [5.0, 5.0]]),
+        descriptors=torch.ones(3, 64),
+        scores=torch.ones(3),
+    )
+    pairs = matcher.match_lighterglue(left, right)
+    assert pairs.left_xy.tolist() == [[0.0, 0.0], [10.0, 20.0]]
+    assert pairs.right_xy.tolist() == [[4.0, 5.0], [3.0, 3.0]]
+    assert pairs.scores == pytest.approx([0.9, 0.4], rel=1e-5)
+    assert matcher.match_count_lighterglue(left, right) == 2

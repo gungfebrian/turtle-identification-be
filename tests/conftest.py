@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine.url import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.deps import get_db, get_settings_dep
@@ -19,17 +20,41 @@ import app.models  # noqa: F401
 from app.main import app
 
 TEST_DATABASE_URL = os.environ.get(
-    "DATABASE_URL",
-    "postgresql+psycopg://postgres:postgres@localhost:5432/turtle_identification_api",
+    "TEST_DATABASE_URL",
+    "postgresql+psycopg://postgres:postgres@localhost:5432/turtle_identification_api_test",
 )
+
+
+def ensure_database_exists(url: str) -> None:
+    sa_url = make_url(url)
+    db_name = sa_url.database
+    if not db_name:
+        raise ValueError("TEST_DATABASE_URL must include a database name")
+    admin_engine = create_engine(
+        sa_url.set(database="postgres"),
+        isolation_level="AUTOCOMMIT",
+    )
+    try:
+        with admin_engine.connect() as conn:
+            exists = conn.execute(
+                text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                {"name": db_name},
+            ).scalar()
+            if not exists:
+                quoted = db_name.replace('"', '""')
+                conn.execute(text(f'CREATE DATABASE "{quoted}"'))
+    finally:
+        admin_engine.dispose()
 
 
 @pytest.fixture(scope="session")
 def engine():
+    ensure_database_exists(TEST_DATABASE_URL)
     eng = create_engine(TEST_DATABASE_URL)
     with eng.connect() as conn:
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         conn.commit()
+    Base.metadata.drop_all(eng)
     Base.metadata.create_all(eng)
     yield eng
     Base.metadata.drop_all(eng)

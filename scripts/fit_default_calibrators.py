@@ -1,39 +1,51 @@
 #!/usr/bin/env python3
-"""Fit development calibrators for A CalShortlist (synthetic score distributions).
+"""Fit A CalShortlist calibrators from labeled Reunion same-side pairs.
 
-Production should refit from a labeled calibration pool — see sides-matching
-docs/production-calibrator-refit.md.
+Uses ReunionGreen + ReunionHawksbill, one_per_side seed=0, same-side gallery,
+flip=False query, XFeat on MD shortlist at 512×512. Rebuild pairs with:
+
+  uv run python scripts/export_calibration_pairs.py
+
+Fits isotonic+PCHIP on all finite pairs (Combined._fit_calibrators).
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 import numpy as np
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from app.core.config import get_settings
-from app.services.ml.calibration import CalibratorBundle, IsotonicCalibration
+from app.services.ml.calibration import fit_calibrator_bundle
+
+DEFAULT_PAIRS = (
+    Path(__file__).resolve().parent / "calibration_pairs" / "reunion_heads_same_side.npz"
+)
 
 
-def _synthetic_pairs(
-    *,
-    n_pos: int,
-    n_neg: int,
-    pos_range: tuple[float, float],
-    neg_range: tuple[float, float],
-    seed: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    rng = np.random.default_rng(seed)
-    pos_scores = rng.uniform(pos_range[0], pos_range[1], size=n_pos)
-    neg_scores = rng.uniform(neg_range[0], neg_range[1], size=n_neg)
-    scores = np.concatenate([pos_scores, neg_scores])
-    hits = np.concatenate([np.ones(n_pos), np.zeros(n_neg)])
-    return scores, hits
+def load_research_pairs(path: Path) -> dict[str, np.ndarray]:
+    data = np.load(path)
+    required = {"md_scores", "md_hits", "xfeat_scores", "xfeat_hits"}
+    missing = required.difference(data.files)
+    if missing:
+        raise ValueError(f"{path} missing keys: {sorted(missing)}")
+    return {key: np.asarray(data[key], dtype=np.float64) for key in required}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--pairs",
+        type=Path,
+        default=DEFAULT_PAIRS,
+        help="npz with md_scores/md_hits/xfeat_scores/xfeat_hits",
+    )
     parser.add_argument(
         "--out",
         type=Path,
@@ -42,16 +54,19 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    md = IsotonicCalibration()
-    md.fit(*_synthetic_pairs(n_pos=500, n_neg=2000, pos_range=(0.55, 0.99), neg_range=(-0.2, 0.75), seed=0))
-
-    xfeat = IsotonicCalibration()
-    xfeat.fit(
-        *_synthetic_pairs(n_pos=500, n_neg=2000, pos_range=(15.0, 120.0), neg_range=(0.0, 40.0), seed=1)
+    pairs = load_research_pairs(args.pairs)
+    bundle = fit_calibrator_bundle(
+        md_scores=pairs["md_scores"],
+        md_hits=pairs["md_hits"],
+        xfeat_scores=pairs["xfeat_scores"],
+        xfeat_hits=pairs["xfeat_hits"],
     )
-
-    CalibratorBundle(md=md, xfeat=xfeat).save(args.out)
-    print(f"Wrote calibrators to {args.out}")
+    bundle.save(args.out)
+    print(
+        f"Wrote calibrators to {args.out} "
+        f"(md_pairs={len(pairs['md_scores'])} xfeat_pairs={len(pairs['xfeat_scores'])} "
+        f"from {args.pairs.name})"
+    )
 
 
 if __name__ == "__main__":

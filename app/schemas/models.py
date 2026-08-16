@@ -11,5 +11,5 @@ class ModelComponentOut(BaseModel):
 class ModelCheckOut(BaseModel):
     status: str
     device: str
-    mega_descriptor: ModelComponentOut
+    miewid: ModelComponentOut
     xfeat: ModelComponentOut

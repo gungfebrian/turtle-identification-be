@@ -53,6 +53,41 @@ class IsotonicCalibration:
         return y
 
 
+def collect_calibration_pairs(
+    similarity: np.ndarray,
+    identity: np.ndarray,
+    query_indices: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Flatten finite (query, database) pairs into scores and same-identity labels."""
+    scores: list[np.ndarray] = []
+    hits: list[np.ndarray] = []
+    for i in query_indices:
+        row = similarity[i]
+        finite = np.isfinite(row)
+        if not finite.any():
+            continue
+        js = np.flatnonzero(finite)
+        scores.append(row[js].astype(np.float64, copy=False))
+        hits.append((identity[i] == identity[js]).astype(np.float64))
+    if not scores:
+        raise ValueError("No finite pairs available for calibration fit")
+    return np.concatenate(scores), np.concatenate(hits)
+
+
+def fit_calibrator_bundle(
+    *,
+    md_scores: np.ndarray,
+    md_hits: np.ndarray,
+    xfeat_scores: np.ndarray,
+    xfeat_hits: np.ndarray,
+) -> CalibratorBundle:
+    md = IsotonicCalibration()
+    md.fit(md_scores, md_hits)
+    xfeat = IsotonicCalibration()
+    xfeat.fit(xfeat_scores, xfeat_hits)
+    return CalibratorBundle(md=md, xfeat=xfeat)
+
+
 class CalibratorBundle:
     """Pre-fitted MD and XFeat isotonic calibrators for A CalShortlist."""
 

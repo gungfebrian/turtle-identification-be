@@ -2,10 +2,85 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from uuid import uuid4
+
 import numpy as np
 
-from app.services.matching.fusion import calibrated_shortlist_fusion_row, shortlist_order
-from app.services.ml.calibration import IsotonicCalibration, calibrate_scores
+from app.services.matching.fusion import (
+    calibrated_shortlist_fusion_row,
+    dual_query_consensus,
+    dual_query_prediction,
+    dual_list_prediction,
+    rival_margin_share,
+    shortlist_order,
+    unique_topk_overlap,
+)
+from app.services.ml.calibration import (
+    IsotonicCalibration,
+    calibrate_scores,
+    collect_calibration_pairs,
+    fit_calibrator_bundle,
+)
+
+
+def test_dual_query_consensus_boosts_when_same_rank1():
+    turtle_id = uuid4()
+    agreed, individual_id, confidence = dual_query_consensus(turtle_id, 0.8, turtle_id, 0.75)
+    assert agreed is True
+    assert individual_id == turtle_id
+    assert abs(confidence - (1.0 - 0.2 * 0.25)) < 1e-12
+
+
+def test_dual_query_consensus_rejects_when_rank1_differs():
+    agreed, individual_id, confidence = dual_query_consensus(uuid4(), 0.9, uuid4(), 0.9)
+    assert agreed is False
+    assert individual_id is None
+    assert confidence == 0.0
+
+
+def test_dual_query_consensus_rejects_when_either_rank1_missing():
+    turtle_id = uuid4()
+    agreed, _, confidence = dual_query_consensus(turtle_id, 0.9, None, 0.0)
+    assert agreed is False
+    assert confidence == 0.0
+
+
+def test_dual_query_prediction_falls_back_to_higher_confidence_when_disagree():
+    stronger = uuid4()
+    weaker = uuid4()
+    predicted, agreed, confidence = dual_query_prediction(stronger, 0.8, weaker, 0.4)
+    assert agreed is False
+    assert predicted == stronger
+    assert confidence == 0.8
+
+
+def test_unique_topk_overlap_picks_the_only_shared_turtle():
+    alex = "Alex"
+    overlap = unique_topk_overlap(
+        [alex, "Blake", "Cora", "Drew", "Eden"],
+        ["Michael", alex, "Nico", "Omar", "Pat"],
+        k=5,
+    )
+    assert overlap == alex
+
+
+def test_unique_topk_overlap_is_none_when_two_turtles_are_shared():
+    overlap = unique_topk_overlap(
+        ["Alex", "Blake", "Cora", "Drew", "Eden"],
+        ["Alex", "Blake", "Nico", "Omar", "Pat"],
+        k=5,
+    )
+    assert overlap is None
+
+
+def test_dual_list_prediction_keeps_shared_rank1_when_top5_is_not_unique():
+    picked = dual_list_prediction(
+        ["Alex", "Blake", "Cora", "Drew", "Eden"],
+        ["Alex", "Blake", "Nico", "Omar", "Pat"],
+        k=5,
+    )
+    assert picked == "Alex"
 
 
 def test_isotonic_calibration_maps_to_unit_interval():
@@ -16,6 +91,31 @@ def test_isotonic_calibration_maps_to_unit_interval():
     out = cal.predict(np.array([0.25, 0.85]))
     assert np.all(out >= 0.0)
     assert np.all(out <= 1.0 + 1e-6)
+
+
+def test_rival_margin_share_compares_each_score_to_strongest_rival():
+    share = rival_margin_share(np.array([0.08, 0.02, 0.01]))
+    assert abs(float(share[0]) - 0.08 / 0.10) < 1e-12
+    assert abs(float(share[1]) - 0.02 / 0.10) < 1e-12
+    assert abs(float(share[2]) - 0.01 / 0.09) < 1e-12
+
+
+def test_rival_margin_share_does_not_dilute_leader_with_shortlist_tail():
+    pair = rival_margin_share(np.array([0.08, 0.02]))
+    with_tail = rival_margin_share(np.array([0.08, 0.02, *[0.01] * 28]))
+    assert abs(float(pair[0]) - float(with_tail[0])) < 1e-12
+    assert abs(float(pair[0]) - 0.8) < 1e-12
+
+
+def test_rival_margin_share_ignores_non_positive():
+    share = rival_margin_share(np.array([0.04, -np.inf, 0.01]))
+    assert abs(float(share[0]) - 0.04 / 0.05) < 1e-12
+    assert share[1] == 0.0
+
+
+def test_rival_margin_share_single_identity_is_one():
+    share = rival_margin_share(np.array([0.04]))
+    assert share.tolist() == [1.0]
 
 
 def test_shortlist_order_respects_top_n():
@@ -33,6 +133,109 @@ def test_calibrated_shortlist_fusion_row_reranks_shortlist():
     assert len(short) == 3
     assert np.isfinite(ranks[short[0]])
     assert fused.shape == (3,)
+
+
+def test_collect_calibration_pairs_labels_same_identity_and_skips_non_finite():
+    similarity = np.array(
+        [
+            [1.0, 0.4, -np.inf],
+            [0.2, 1.0, 0.9],
+        ]
+    )
+    identity = np.array(["a", "a", "b"])
+    scores, hits = collect_calibration_pairs(similarity, identity, np.array([0]))
+    assert scores.tolist() == [1.0, 0.4]
+    assert hits.tolist() == [1.0, 1.0]
+
+
+def test_research_style_md_calibrator_does_not_zero_typical_opposite_profile_cosine():
+    rng = np.random.default_rng(0)
+    pos = rng.uniform(0.15, 0.70, 400)
+    neg = rng.uniform(-0.05, 0.45, 1600)
+    bundle = fit_calibrator_bundle(
+        md_scores=np.concatenate([pos, neg]),
+        md_hits=np.concatenate([np.ones(400), np.zeros(1600)]),
+        xfeat_scores=np.concatenate([rng.uniform(5, 40, 1600), rng.uniform(80, 400, 400)]),
+        xfeat_hits=np.concatenate([np.zeros(1600), np.ones(400)]),
+    )
+    md_at_023 = float(bundle.md.predict(np.array([0.23]))[0])
+    xf_at_399 = float(bundle.xfeat.predict(np.array([399.0]))[0])
+    assert md_at_023 > 0.05
+    assert xf_at_399 > 0.8
+
+
+def test_miewid_same_side_calibrator_ranks_pos_above_neg():
+    path = Path("scripts/calibration_pairs/reunion_miewid_same_side.npz")
+    if not path.is_file():
+        return
+    data = np.load(path)
+    bundle = fit_calibrator_bundle(
+        md_scores=data["md_scores"],
+        md_hits=data["md_hits"],
+        xfeat_scores=data["xfeat_scores"],
+        xfeat_hits=data["xfeat_hits"],
+    )
+    pos_md = float(np.median(data["md_scores"][data["md_hits"] == 1]))
+    neg_md = float(np.median(data["md_scores"][data["md_hits"] == 0]))
+    pos_xf = float(np.median(data["xfeat_scores"][data["xfeat_hits"] == 1]))
+    neg_xf = float(np.median(data["xfeat_scores"][data["xfeat_hits"] == 0]))
+    assert float(bundle.md.predict(np.array([pos_md]))[0]) > float(
+        bundle.md.predict(np.array([neg_md]))[0]
+    )
+    assert float(bundle.xfeat.predict(np.array([pos_xf]))[0]) > float(
+        bundle.xfeat.predict(np.array([neg_xf]))[0]
+    )
+
+
+def test_same_side_calibrator_ranks_pos_above_neg():
+    """Fit on all pairs like sides-matching Combined._fit_calibrators."""
+    path = Path("scripts/calibration_pairs/reunion_heads_same_side.npz")
+    if not path.is_file():
+        return
+    data = np.load(path)
+    bundle = fit_calibrator_bundle(
+        md_scores=data["md_scores"],
+        md_hits=data["md_hits"],
+        xfeat_scores=data["xfeat_scores"],
+        xfeat_hits=data["xfeat_hits"],
+    )
+    pos_md = float(np.median(data["md_scores"][data["md_hits"] == 1]))
+    neg_md = float(np.median(data["md_scores"][data["md_hits"] == 0]))
+    pos_xf = float(np.median(data["xfeat_scores"][data["xfeat_hits"] == 1]))
+    neg_xf = float(np.median(data["xfeat_scores"][data["xfeat_hits"] == 0]))
+    md_pos = float(bundle.md.predict(np.array([pos_md]))[0])
+    md_neg = float(bundle.md.predict(np.array([neg_md]))[0])
+    xf_pos = float(bundle.xfeat.predict(np.array([pos_xf]))[0])
+    xf_neg = float(bundle.xfeat.predict(np.array([neg_xf]))[0])
+    fused_pos = 0.5 * (md_pos + xf_pos)
+    fused_neg = 0.5 * (md_neg + xf_neg)
+    assert md_pos > md_neg
+    assert xf_pos > xf_neg
+    assert fused_pos > fused_neg
+
+
+def test_reunion_heads_calibrator_ranks_research_score_bands():
+    """Legacy opposite-profile npz (optional in repo)."""
+    path = Path("scripts/calibration_pairs/reunion_heads.npz")
+    if not path.is_file():
+        return
+    data = np.load(path)
+    bundle = fit_calibrator_bundle(
+        md_scores=data["md_scores"],
+        md_hits=data["md_hits"],
+        xfeat_scores=data["xfeat_scores"],
+        xfeat_hits=data["xfeat_hits"],
+    )
+    md_pos = float(bundle.md.predict(np.array([0.38]))[0])
+    md_neg = float(bundle.md.predict(np.array([0.17]))[0])
+    xf_pos = float(bundle.xfeat.predict(np.array([641.0]))[0])
+    xf_neg = float(bundle.xfeat.predict(np.array([370.0]))[0])
+    fused_pos = 0.5 * (md_pos + xf_pos)
+    fused_neg = 0.5 * (md_neg + xf_neg)
+    assert md_pos > md_neg
+    assert xf_pos > xf_neg
+    assert fused_pos > fused_neg
+    assert fused_pos < 0.15
 
 
 def test_calibrate_scores_preserves_non_finite():

@@ -19,17 +19,17 @@ def test_model_status_returns_503_when_models_not_loaded():
 
 def test_model_status_returns_ok_when_checks_pass():
     fake_registry = ModelRegistry(
-        mega_descriptor=MagicMock(),
+        miewid=MagicMock(),
         xfeat=MagicMock(),
         device=torch.device("cpu"),
     )
     fake_result = ModelCheckResult(
         status="ok",
         device="cpu",
-        mega_descriptor=ModelComponentCheck(
+        miewid=ModelComponentCheck(
             status="ok",
-            detail="hf-hub:BVRA/MegaDescriptor-L-384",
-            embedding_dim=1536,
+            detail="conservationxlabs/miewid-msv3",
+            embedding_dim=2152,
         ),
         xfeat=ModelComponentCheck(
             status="ok",
@@ -50,20 +50,20 @@ def test_model_status_returns_ok_when_checks_pass():
     body = response.json()
     assert body["status"] == "ok"
     assert body["device"] == "cpu"
-    assert body["mega_descriptor"]["embedding_dim"] == 1536
+    assert body["miewid"]["embedding_dim"] == 2152
     assert body["xfeat"]["keypoints_detected"] == 12
 
 
 def test_model_status_returns_503_when_checks_fail():
     fake_registry = ModelRegistry(
-        mega_descriptor=MagicMock(),
+        miewid=MagicMock(),
         xfeat=MagicMock(),
         device=torch.device("cpu"),
     )
     fake_result = ModelCheckResult(
         status="error",
         device="cpu",
-        mega_descriptor=ModelComponentCheck(status="error", detail="encode failed"),
+        miewid=ModelComponentCheck(status="error", detail="encode failed"),
         xfeat=ModelComponentCheck(status="ok", detail="square_size=512", keypoints_detected=0),
     )
 
@@ -78,4 +78,4 @@ def test_model_status_returns_503_when_checks_fail():
     assert response.status_code == 503
     detail = response.json()["detail"]
     assert detail["status"] == "error"
-    assert detail["mega_descriptor"]["detail"] == "encode failed"
+    assert detail["miewid"]["detail"] == "encode failed"

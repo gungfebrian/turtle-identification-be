@@ -37,7 +37,7 @@ def test_lifespan_loads_models_when_enabled(monkeypatch):
     get_settings.cache_clear()
 
     fake_registry = ModelRegistry(
-        mega_descriptor=object(),
+        miewid=object(),
         xfeat=object(),
         device=torch.device("cpu"),
     )

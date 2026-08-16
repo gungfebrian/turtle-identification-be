@@ -20,13 +20,13 @@ class ModelComponentCheck:
 class ModelCheckResult:
     status: str
     device: str
-    mega_descriptor: ModelComponentCheck
+    miewid: ModelComponentCheck
     xfeat: ModelComponentCheck
 
 
-def _check_mega_descriptor(registry: ModelRegistry) -> ModelComponentCheck:
+def _check_miewid(registry: ModelRegistry) -> ModelComponentCheck:
     settings = get_settings()
-    embedder = registry.mega_descriptor
+    embedder = registry.miewid
     try:
         dummy = torch.zeros(
             1,
@@ -49,7 +49,7 @@ def _check_mega_descriptor(registry: ModelRegistry) -> ModelComponentCheck:
             )
         return ModelComponentCheck(
             status="ok",
-            detail=settings.mega_descriptor_model,
+            detail=settings.miewid_model,
             embedding_dim=int(embeddings.shape[1]),
         )
     except Exception as exc:
@@ -66,7 +66,7 @@ def _check_xfeat(registry: ModelRegistry) -> ModelComponentCheck:
         keypoints = output["keypoints"]
         return ModelComponentCheck(
             status="ok",
-            detail=f"square_size={square_size}",
+            detail=f"square_size={square_size} lighterglue_top_k={embedder.lighterglue_top_k}",
             keypoints_detected=int(keypoints.shape[0]),
         )
     except Exception as exc:
@@ -74,12 +74,12 @@ def _check_xfeat(registry: ModelRegistry) -> ModelComponentCheck:
 
 
 def check_models(registry: ModelRegistry) -> ModelCheckResult:
-    mega_descriptor = _check_mega_descriptor(registry)
+    miewid = _check_miewid(registry)
     xfeat = _check_xfeat(registry)
-    overall = "ok" if mega_descriptor.status == "ok" and xfeat.status == "ok" else "error"
+    overall = "ok" if miewid.status == "ok" and xfeat.status == "ok" else "error"
     return ModelCheckResult(
         status=overall,
         device=str(registry.device),
-        mega_descriptor=mega_descriptor,
+        miewid=miewid,
         xfeat=xfeat,
     )

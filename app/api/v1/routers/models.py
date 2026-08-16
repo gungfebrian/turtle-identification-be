@@ -12,11 +12,11 @@ def _to_schema(result: ModelCheckResult) -> ModelCheckOut:
     return ModelCheckOut(
         status=result.status,
         device=result.device,
-        mega_descriptor=ModelComponentOut(
-            status=result.mega_descriptor.status,
-            detail=result.mega_descriptor.detail,
-            embedding_dim=result.mega_descriptor.embedding_dim,
-            keypoints_detected=result.mega_descriptor.keypoints_detected,
+        miewid=ModelComponentOut(
+            status=result.miewid.status,
+            detail=result.miewid.detail,
+            embedding_dim=result.miewid.embedding_dim,
+            keypoints_detected=result.miewid.keypoints_detected,
         ),
         xfeat=ModelComponentOut(
             status=result.xfeat.status,

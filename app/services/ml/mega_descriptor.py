@@ -7,9 +7,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 import timm
 import torchvision.transforms as T
-from PIL import Image, ImageOps
+from PIL import Image
 
 from app.core.config import Settings
+from app.services.ml.bbox_crop import open_rgb_cropped
 
 
 class MegaDescriptorEmbedder:
@@ -49,10 +50,14 @@ class MegaDescriptorEmbedder:
             embeddings = self.backbone(images)
         return F.normalize(embeddings, dim=1)
 
-    def encode_path(self, path: Path, *, flip: bool = False) -> torch.Tensor:
-        pil_im = Image.open(path).convert("RGB")
-        if flip:
-            pil_im = ImageOps.mirror(pil_im)
+    def encode_path(
+        self,
+        path: Path,
+        *,
+        flip: bool = False,
+        bbox: list[float] | None = None,
+    ) -> torch.Tensor:
+        pil_im = open_rgb_cropped(path, flip=flip, bbox=bbox)
         tensor = self.transform(pil_im).unsqueeze(0).to(self.device)
         return self.encode(tensor)[0]
 

@@ -1,6 +1,6 @@
 # Turtle Identification API
 
-FastAPI backend for turtle identification. The API runs locally; only Postgres runs in Docker Compose.
+FastAPI backend for turtle identification. Locally, the API runs with uvicorn and only Postgres runs in Docker Compose. The API image can also be built and published to GHCR.
 
 ## How to run
 
@@ -13,13 +13,13 @@ uv sync --group dev
 uv run alembic upgrade head
 ```
 
-Optional — pre-download ML weights before the first API start (avoids a long cold boot):
+Optional — pre-download ML weights into `.data/models` (avoids a long cold boot):
 
 ```bash
-uv run python -c "
-import timm
+HF_HOME=.data/models/hf TORCH_HOME=.data/models/torch uv run python -c "
+from transformers import AutoModel
 from scm_xfeat import XFeat
-timm.create_model('hf-hub:BVRA/MegaDescriptor-L-384', num_classes=0, pretrained=True)
+AutoModel.from_pretrained('conservationxlabs/miewid-msv3', trust_remote_code=True)
 XFeat()
 print('Models cached.')
 "
@@ -31,7 +31,7 @@ print('Models cached.')
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-On startup the API loads **MegaDescriptor** and **XFeat** when `ML_MODELS_ENABLED=true` (default). The first run downloads MegaDescriptor from HuggingFace; later starts use the cache. Expect a slower first boot.
+On startup the API loads **MiewID-msv3** and **XFeat** (with LighterGlue) when `ML_MODELS_ENABLED=true` (default). The first run downloads MiewID from HuggingFace; later starts use the cache. Expect a slower first boot.
 
 To skip model loading during local dev:
 
@@ -48,6 +48,17 @@ open http://localhost:8000/docs
 uv run pytest
 ```
 
+### Test UI (Streamlit)
+
+With the API running (`ML_MODELS_ENABLED=true` for match + photo indexing):
+
+```bash
+uv sync --group dev
+uv run streamlit run scripts/test_ui/app.py
+```
+
+Opens a browser UI to create individuals, upload left/right photos, browse the gallery, and run CalShortlist match queries against `http://localhost:8000`.
+
 ### Daily workflow
 
 After the first setup, you only need:
@@ -62,6 +73,78 @@ Stop Postgres:
 ```bash
 docker compose down
 ```
+
+## Docker (API + Postgres)
+
+The published image is **backend only** (`linux/amd64`). MiewID weights live on the host under `.data/models` and survive image updates.
+
+### Pull the image
+
+Image: [`ghcr.io/abui-am/turtle-identification-be`](https://github.com/abui-am/turtle-identification-be/pkgs/container/turtle-identification-be)
+
+```bash
+# GHCR packages are private if the repo is private — log in first
+echo "$GITHUB_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
+
+docker pull ghcr.io/abui-am/turtle-identification-be:latest
+```
+
+`GITHUB_TOKEN` needs `read:packages` (a classic PAT, or `gh auth token` after `gh auth login`).
+
+Tags:
+
+| Tag | When |
+| --- | --- |
+| `latest` | Manual workflow dispatch, or the latest `v*` git tag |
+| `0.1.0` (no `v` prefix) | Git tag `v0.1.0` |
+
+On Apple Silicon, pull still works; Docker runs the amd64 image via emulation.
+
+### Run the pulled image
+
+From this repo (needs `docker-compose.yml` + `.env`):
+
+```bash
+cp .env.example .env
+mkdir -p .data/models .data/media .data/xfeat_cache
+docker compose --profile app pull
+docker compose --profile app up -d
+```
+
+Do **not** pass `--build` if you want the GHCR image. `--build` compiles from local source instead.
+
+Postgres-only Compose is unchanged (`docker compose up -d` without `--profile app`).
+
+### Model cache (not in the image)
+
+| Host path | Container path | Contents |
+| --- | --- | --- |
+| `.data/models` | `/data/models` | MiewID Hugging Face cache, torch cache, calibrators |
+| `.data/media` | `/data/media` | Uploaded photos |
+| `.data/xfeat_cache` | `/data/xfeat_cache` | Per-photo XFeat keypoints (not the neural net) |
+
+XFeat / LighterGlue weights ship inside the `scm-xfeat` package. MiewID is downloaded once into `.data/models/hf`. `docker compose pull` / recreate does **not** re-download it. `docker compose down -v` only removes the Postgres volume; model files stay on disk.
+
+Pre-download without starting the API:
+
+```bash
+huggingface-cli download conservationxlabs/miewid-msv3 --cache-dir .data/models/hf
+```
+
+Mount fitted calibrators at `.data/models/calibrators/miewid` before calling `/api/v1/match`.
+
+### Build locally / publish
+
+```bash
+docker compose --profile app up --build
+
+IMAGE=ghcr.io/abui-am/turtle-identification-be
+docker build --platform linux/amd64 -t "$IMAGE:latest" .
+echo "$GITHUB_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
+docker push "$IMAGE:latest"
+```
+
+Git tags `v*` also publish via `.github/workflows/docker-publish.yml`.
 
 ## Prerequisites
 
@@ -84,7 +167,8 @@ docker compose down
 | torchvision | 0.28.0 |
 | pillow | 12.3.0 |
 | pytest | 9.1.1 |
-| Docker image | pgvector/pgvector:0.8.6-pg17 |
+| Postgres image | pgvector/pgvector:0.8.6-pg17 |
+| API image | `ghcr.io/abui-am/turtle-identification-be` |
 
 ## Local development notes
 
@@ -103,6 +187,8 @@ docker compose up -d
 | --- | --- | --- |
 | `ML_MODELS_ENABLED` | `true` | Set `false` to skip model load (faster dev/tests) |
 | `ML_DEVICE` | `auto` | `auto`, `cpu`, `cuda`, or `mps` |
+| `HF_HOME` | `.data/models/hf` | Hugging Face cache (MiewID). Survives Docker image updates. |
+| `TORCH_HOME` | `.data/models/torch` | Torch hub cache |
 
 ## Project layout
 
@@ -117,6 +203,12 @@ app/
 ├── services/            # business logic (empty for now)
 └── repositories/        # DB access (empty for now)
 ```
+
+## Matching eval
+
+Same-side benchmarks (why MegaDescriptor is weak here, MiewID + XFeat LighterGlue
+CalShortlist, and why pair match uses rank-1 fallback not unique top-5):
+[`docs/matching-findings.md`](docs/matching-findings.md).
 
 ## API docs
 

@@ -1,6 +1,6 @@
 ## GET /api/v1/models/status
 
-**Summary:** Readiness probe for ML models — confirms MegaDescriptor and XFeat are loaded and can run a smoke-test forward pass.
+**Summary:** Readiness probe for ML models — confirms MiewID-msv3 and XFeat are loaded and can run a smoke-test forward pass.
 
 **Auth:** none
 
@@ -20,15 +20,15 @@ Example response:
 {
   "status": "ok",
   "device": "cpu",
-  "mega_descriptor": {
+  "miewid": {
     "status": "ok",
-    "detail": "hf-hub:BVRA/MegaDescriptor-L-384",
-    "embedding_dim": 1536,
+    "detail": "conservationxlabs/miewid-msv3",
+    "embedding_dim": 2152,
     "keypoints_detected": null
   },
   "xfeat": {
     "status": "ok",
-    "detail": "square_size=512",
+    "detail": "square_size=512 lighterglue_top_k=800",
     "embedding_dim": null,
     "keypoints_detected": 0
   }
@@ -40,7 +40,7 @@ Example response:
 | Status | Condition | Example body |
 |--------|-----------|--------------|
 | 503 | Models not loaded (`ML_MODELS_ENABLED=false` or startup failed) | `{"detail": "ML models not loaded"}` |
-| 503 | Smoke test failed for one or both models | `{"detail": {"status": "error", "device": "cpu", "mega_descriptor": {"status": "error", "detail": "..."}, "xfeat": {...}}}` |
+| 503 | Smoke test failed for one or both models | `{"detail": {"status": "error", "device": "cpu", "miewid": {"status": "error", "detail": "..."}, "xfeat": {...}}}` |
 | 500 | Unhandled server error | `{"detail": "Internal server error"}` |
 
-**Frontend integration notes:** Use `/health` for process liveness. Use this endpoint to verify the matching pipeline is ready before enabling upload/match flows. Expect the first call after cold start to take longer while weights are warm.
+**Frontend integration notes:** Use `/health` for process liveness. Use this endpoint to verify the matching pipeline is ready before enabling upload/match flows. Expect the first call after cold start to take longer while weights are warm. The previous `mega_descriptor` field is gone; use `miewid`.
