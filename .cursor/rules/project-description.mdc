@@ -18,14 +18,11 @@ Primary production path (same-side; see `docs/matching-findings.md`):
 3. **XFeat + LighterGlue** — local matching at 512×512 on shortlist pairs only (`lg_top_k=800`).
 4. **Calibrated fusion (CalShortlist)** — isotonic + PCHIP on MiewID and LighterGlue, then average and rerank.
 
-MegaDescriptor + XFeat MNN + query flip is the sides-matching **opposite-profile** research recipe, not the live `/api/v1/match` path. Load it in eval with `load_models(..., include_mega_descriptor=True)`.
-
 Key source modules to adapt (into `app/services/`, not routers):
 
 | sides-matching | Purpose |
 | --- | --- |
 | `sides_matching/xfeat_matching.py` | XFeat load, feature extract, match counts |
-| `sides_matching/predictions.py` | MegaDescriptor embeddings |
 | `sides_matching/evaluation.py` | Bilateral identity filtering, retrieval metrics |
 | `scripts/compare_md_xfeat_cal_shortlist.py` | Calibrated shortlist fusion logic |
 

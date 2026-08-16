@@ -17,8 +17,6 @@ class Settings(BaseSettings):
 
     ml_device: str = "auto"
     ml_models_enabled: bool = True
-    mega_descriptor_model: str = "hf-hub:BVRA/MegaDescriptor-L-384"
-    mega_descriptor_img_size: int = 384
     xfeat_top_k: int = 4096
     xfeat_max_size: int | None = None
     xfeat_square_size: int = 512

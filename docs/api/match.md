@@ -12,9 +12,9 @@ Photo-identification using **MiewID-msv3 → XFeat LighterGlue CalShortlist**
 (`side=left` query → gallery **left** embeddings only). No horizontal flip by default.
 
 Gallery photos must be indexed first (embeddings computed on photo upload when
-`ML_INDEX_ON_UPLOAD=true` and models are loaded). **Re-index after upgrading**
-from MegaDescriptor (embedding dim 1536 → 2152). pgvector HNSW cannot index
-2152-d vectors (2000-d cap); match still ranks in memory.
+`ML_INDEX_ON_UPLOAD=true` and models are loaded). **Re-index** if the gallery still
+has 1536-d embeddings from an older global model (MiewID is 2152-d). pgvector HNSW
+cannot index 2152-d vectors (2000-d cap); match still ranks in memory.
 
 Calibrators live in `CALIBRATOR_DIR` (default `.data/models/calibrators/miewid/`). They are
 **isotonic + PCHIP** maps fit on labeled Reunion Green + Hawksbill pairs
@@ -37,8 +37,8 @@ sides-matching `docs/production-calibrator-refit.md`.
 Same-side MiewID / LighterGlue numbers: [matching-findings.md](../matching-findings.md).
 
 The published **ReunionGreen A CalShortlist top-1 = 74%** is **opposite-side +
-query flip** with MegaDescriptor (sides-matching / Adam et al. 2025). This API
-does not use that protocol.
+query flip** with a different global embedder (sides-matching / Adam et al. 2025).
+This API does not use that protocol.
 
 `global_score` is the **MiewID cosine**. `local_match` is the **LighterGlue** match
 count (typically ~100–220, not MNN hundreds). Rank by `fused_score`, not magnitude.

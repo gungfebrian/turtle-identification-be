@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare MegaDescriptor vs MiewID (+ XFeat / CalShortlist) on benchmark datasets.
+"""MiewID + XFeat / CalShortlist eval on benchmark datasets.
 
 Default protocol: same-side-held-out (embed val L+R, query test L+R, flip=False).
 
@@ -77,69 +77,26 @@ def build_miewid_gallery(
 def build_benchmark_gallery(
     gallery_df: pd.DataFrame,
     registry,
-    settings,
     *,
     use_bbox: bool,
-    skip_md: bool = False,
 ) -> EvalGallery:
-    from scripts.eval_reunion_green import NS_REUNION, build_gallery as _build
-
-    if skip_md:
-        from uuid import uuid5
-
-        from app.repositories.gallery_repository import GalleryPhoto
-
-        identity_to_uuid = {
-            identity: uuid5(NS_REUNION, str(identity))
-            for identity in gallery_df["identity"].unique()
-        }
-        photos: list[GalleryPhoto] = []
-        xfeat = []
-        for _, row in gallery_df.iterrows():
-            path = Path(row["path"])
-            bbox = row_bbox(row, use_bbox=use_bbox)
-            identity = str(row["identity"])
-            turtle_id = identity_to_uuid[identity]
-            photo_id = uuid5(NS_REUNION, f"{identity}:{path.name}")
-            feat = registry.xfeat.extract_features(path, flip=False, bbox=bbox)
-            photos.append(
-                GalleryPhoto(
-                    photo_id=photo_id,
-                    turtle_id=turtle_id,
-                    side=str(row["orientation"]),
-                    storage_key=str(path),
-                    embedding=np.zeros(1, dtype=np.float64),
-                )
-            )
-            xfeat.append(feat)
-        return EvalGallery(
-            df=gallery_df,
-            photos=photos,
-            embeddings=np.zeros((len(photos), 1), dtype=np.float64),
-            xfeat=xfeat,
-            identity_to_uuid=identity_to_uuid,
-        )
-
-    if not use_bbox or "bbox" not in gallery_df.columns:
-        return _build(gallery_df, registry, settings)
-
     from uuid import uuid5
 
     from app.repositories.gallery_repository import GalleryPhoto
+    from scripts.eval_reunion_green import NS_REUNION
 
     identity_to_uuid = {
-        identity: uuid5(NS_REUNION, str(identity)) for identity in gallery_df["identity"].unique()
+        identity: uuid5(NS_REUNION, str(identity))
+        for identity in gallery_df["identity"].unique()
     }
     photos: list[GalleryPhoto] = []
-    embeddings: list[np.ndarray] = []
     xfeat = []
     for _, row in gallery_df.iterrows():
         path = Path(row["path"])
-        bbox = row_bbox(row, use_bbox=True)
+        bbox = row_bbox(row, use_bbox=use_bbox)
         identity = str(row["identity"])
         turtle_id = identity_to_uuid[identity]
         photo_id = uuid5(NS_REUNION, f"{identity}:{path.name}")
-        emb = registry.mega_descriptor.encode_path(path, flip=False, bbox=bbox).detach().cpu().numpy()
         feat = registry.xfeat.extract_features(path, flip=False, bbox=bbox)
         photos.append(
             GalleryPhoto(
@@ -147,15 +104,14 @@ def build_benchmark_gallery(
                 turtle_id=turtle_id,
                 side=str(row["orientation"]),
                 storage_key=str(path),
-                embedding=np.asarray(emb, dtype=np.float64),
+                embedding=np.zeros(1, dtype=np.float64),
             )
         )
-        embeddings.append(np.asarray(emb, dtype=np.float64))
         xfeat.append(feat)
     return EvalGallery(
         df=gallery_df,
         photos=photos,
-        embeddings=np.stack(embeddings, axis=0),
+        embeddings=np.zeros((len(photos), 1), dtype=np.float64),
         xfeat=xfeat,
         identity_to_uuid=identity_to_uuid,
     )
@@ -520,7 +476,7 @@ def evaluate_miewid_local_query(
     shortlist_fraction: float,
     score_mnn: bool = True,
 ) -> QueryMatchState:
-    """MiewID shortlist + XFeat MNN and/or LighterGlue counts (no MegaDescriptor)."""
+    """MiewID shortlist + XFeat MNN and/or LighterGlue counts."""
     base = gallery.base
     identities = base.df["identity"].to_numpy()
     query_miewid = miewid.encode_path(query_path, flip=False, bbox=query_bbox).detach().cpu().numpy()
@@ -589,17 +545,10 @@ def evaluate_query(
     base = gallery.base
     identities = base.df["identity"].to_numpy()
 
-    query_md = (
-        registry.mega_descriptor.encode_path(query_path, flip=False, bbox=query_bbox)
-        .detach()
-        .cpu()
-        .numpy()
-    )
     query_miewid = miewid.encode_path(query_path, flip=False, bbox=query_bbox).detach().cpu().numpy()
     query_features = registry.xfeat.extract_features(query_path, flip=False, bbox=query_bbox)
 
     candidate_indices = _same_side_indices(base.df, query_side)
-    md_scores = base.embeddings[candidate_indices] @ query_md.astype(np.float64)
     miewid_scores = gallery.miewid_embeddings[candidate_indices] @ query_miewid.astype(
         np.float64
     )
@@ -607,13 +556,6 @@ def evaluate_query(
     n_gallery = len(candidate_indices)
     shortlist_n = max(1, round(shortlist_fraction * n_gallery))
     shortlist_n = min(shortlist_n, n_gallery)
-
-    md_xfeat_row = np.full(n_gallery, -np.inf, dtype=np.float64)
-    for local_idx in shortlist_order(md_scores, shortlist_n)[0]:
-        global_idx = int(candidate_indices[int(local_idx)])
-        md_xfeat_row[int(local_idx)] = float(
-            registry.xfeat.match_count(query_features, base.xfeat[global_idx])
-        )
 
     miewid_xfeat_row = np.full(n_gallery, -np.inf, dtype=np.float64)
     miewid_lg_row = np.full(n_gallery, -np.inf, dtype=np.float64)
@@ -674,11 +616,7 @@ def evaluate_query(
 
     return QueryEvalResult(
         hits={
-            "md": _top1_hit(md_scores, candidate_indices, identities, true_identity),
             "miewid": _top1_hit(miewid_scores, candidate_indices, identities, true_identity),
-            "md_xfeat": _cascade_top1(
-                md_scores, md_xfeat_row, candidate_indices, identities, true_identity, shortlist_n
-            ),
             "miewid_xfeat": _cascade_top1(
                 miewid_scores,
                 miewid_xfeat_row,
@@ -897,9 +835,7 @@ def run_dataset_benchmark(
     base_gallery = build_benchmark_gallery(
         gallery_df,
         registry,
-        get_settings(),
         use_bbox=use_bbox,
-        skip_md=only_cal_shortlist,
     )
     gallery = build_miewid_gallery(base_gallery, miewid, use_bbox=use_bbox)
     print(f"  indexed {len(gallery.base.photos)} photos in {time.time() - t0:.1f}s")
@@ -918,7 +854,7 @@ def run_dataset_benchmark(
             score_mnn=False,
         )
 
-    hit_keys = ("md", "miewid", "md_xfeat", "miewid_xfeat", "miewid_cal")
+    hit_keys = ("miewid", "miewid_xfeat", "miewid_cal")
     if use_lighterglue:
         hit_keys = hit_keys + ("miewid_lg",)
     hits = {key: np.zeros(len(test_idx), dtype=bool) for key in hit_keys}
@@ -1073,7 +1009,7 @@ def main() -> None:
     )
 
     print("Loading models (once)…")
-    registry = load_models(settings, include_mega_descriptor=not args.only_cal_shortlist)
+    registry = load_models(settings)
     miewid = registry.miewid
 
     results: list[BenchmarkResult] = []
@@ -1158,13 +1094,13 @@ def main() -> None:
         return
     if any("miewid_lg" in row.hits for row in results):
         header = (
-            f"{'dataset':<18} {'n':>4} {'MD':>6} {'MiewID':>7} "
-            f"{'MD+XF':>6} {'Mi+MNN':>7} {'Mi+LG':>6} {'MiCal':>6}"
+            f"{'dataset':<18} {'n':>4} {'MiewID':>7} "
+            f"{'Mi+MNN':>7} {'Mi+LG':>6} {'MiCal':>6}"
         )
     else:
         header = (
-            f"{'dataset':<18} {'n':>4} {'MD':>6} {'MiewID':>7} "
-            f"{'MD+XF':>6} {'Mi+XF':>6} {'MiCal':>6}"
+            f"{'dataset':<18} {'n':>4} {'MiewID':>7} "
+            f"{'Mi+XF':>6} {'MiCal':>6}"
         )
     print(header)
     print("-" * len(header))
@@ -1173,15 +1109,15 @@ def main() -> None:
         if "miewid_lg" in h:
             print(
                 f"{row.dataset:<18} {row.n_test:4d} "
-                f"{h['md']:6.3f} {h['miewid']:7.3f} "
-                f"{h['md_xfeat']:6.3f} {h['miewid_xfeat']:7.3f} "
+                f"{h['miewid']:7.3f} "
+                f"{h['miewid_xfeat']:7.3f} "
                 f"{h['miewid_lg']:6.3f} {h['miewid_cal']:6.3f}"
             )
         else:
             print(
                 f"{row.dataset:<18} {row.n_test:4d} "
-                f"{h['md']:6.3f} {h['miewid']:7.3f} "
-                f"{h['md_xfeat']:6.3f} {h['miewid_xfeat']:6.3f} {h['miewid_cal']:6.3f}"
+                f"{h['miewid']:7.3f} "
+                f"{h['miewid_xfeat']:6.3f} {h['miewid_cal']:6.3f}"
             )
 
 

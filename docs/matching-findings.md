@@ -17,7 +17,7 @@ uv run python scripts/eval_miewid_xfeat.py \
   --only-cal-shortlist --bbox-crop --shortlist-fraction 0.4
 ```
 
-**Production `/api/v1/match` uses MiewID-msv3 + XFeat LighterGlue CalShortlist.** MegaDescriptor remains available for eval via `load_models(..., include_mega_descriptor=True)`.
+**Production `/api/v1/match` uses MiewID-msv3 + XFeat LighterGlue CalShortlist.**
 
 ---
 
@@ -58,7 +58,7 @@ Source: `[sides-matching/docs/best-method.md](https://github.com/abui-am/side-ma
 | **Gallery filter**     | All orientations                                                                           | Query `left` → gallery **left** only                                 |
 | **Gallery size n**     | All kept photos except self (~4 per ID)                                                    | **Val split only** (1L+1R per ID)                                    |
 | **N on Reunion Green** | 0.4 \times 200 = 80                                                                        | 0.4 \times 50 same-side = **20**                                     |
-| **Global embedder**    | MegaDescriptor-L-384                                                                       | **MiewID-msv3** (MD kept as a baseline)                              |
+| **Global embedder**    | MegaDescriptor-L-384                                                                       | **MiewID-msv3**                                                      |
 | **Local matcher**      | XFeat **MNN** counts                                                                       | XFeat **LighterGlue** counts (`top_k=800`)                           |
 | **Calibrator fit**     | One fit on held-out 1L+1R queries; test never in fit                                       | LG: **leave-one-query-out**. MNN MiCal: pre-fit Reunion pairs        |
 | **Gallery vs query**   | Test query vs **full** gallery (includes that turtle’s cal photos)                         | Test query vs **val photos only** (exactly one same-side true match) |
@@ -317,12 +317,12 @@ MPS runs the slow path. MNN stays a matrix multiply.
 ### Index (one-time, upload)
 
 
-| Dataset           | Photos | MD + MiewID + XFeat | MiewID + XFeat (`skip_md`)            |
-| ----------------- | ------ | ------------------- | ------------------------------------- |
-| Reunion Green     | 100    | 18.0 s              | 12.7 s                                |
-| Reunion Hawksbill | 68     | 20.9 s (smoke)      | 10.4 s                                |
-| Amvrakikos        | 100    | —                   | 60.4 s (large boat JPEGs before crop) |
-| Zakynthos         | 80     | —                   | 15.8 s                                |
+| Dataset           | Photos | MiewID + XFeat                            |
+| ----------------- | ------ | ----------------------------------------- |
+| Reunion Green     | 100    | 12.7 s                                    |
+| Reunion Hawksbill | 68     | 10.4 s                                    |
+| Amvrakikos        | 100    | 60.4 s (large boat JPEGs before crop)     |
+| Zakynthos         | 80     | 15.8 s                                    |
 
 
 Index is paid once per gallery photo. Query latency is the ops constraint.
@@ -452,14 +452,6 @@ Still open:
 1. **Crop** Amvrakikos/Zakynthos-style full frames to a head box (eval has `--bbox-crop`; production match does not).
 2. **Re-export calibrators** with LighterGlue counts (`export_miewid_calibration_pairs.py` now uses LG). Current `.data/models/calibrators/miewid` from the MNN npz is a stand-in.
 3. Keep treating `fused_score` as a **rank key**, not a 0–1 confidence UI.
-
-Reproduce MegaDescriptor-only vs MiewID-only (no LighterGlue):
-
-```bash
-uv run python scripts/eval_miewid_xfeat.py \
-  --datasets ReunionHawksbill ReunionGreen Amvrakikos Zakynthos \
-  --bbox-crop --shortlist-fraction 0.4
-```
 
 ## References
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Export labeled pairs for MiewID → XFeat LighterGlue calibrated shortlist.
 
-Same protocol as export_calibration_pairs.py but MiewID-msv3 shortlist
-(same-side, flip=False, one_per_side seed=0, Green + Hawksbill) and
+Same-side, flip=False, one_per_side seed=0, Green + Hawksbill.
 XFeat + LighterGlue match counts.
 
 Stores md_scores/md_hits keys (MiewID cosine) for fit_calibrator_bundle reuse.
@@ -127,15 +126,9 @@ def main() -> None:
 
     t0 = time.time()
     registry = load_models(settings)
-    miewid = MiewIdEmbedder.load(settings)
+    miewid = registry.miewid
     gallery = build_gallery(df, registry, settings)
-    miewid_embeddings = np.stack(
-        [
-            miewid.encode_path(Path(row["path"]), flip=False).detach().cpu().numpy()
-            for _, row in gallery.df.iterrows()
-        ],
-        axis=0,
-    ).astype(np.float64)
+    miewid_embeddings = gallery.embeddings.astype(np.float64)
     print(f"  indexed {len(gallery.photos)} photos in {time.time() - t0:.1f}s")
 
     t1 = time.time()

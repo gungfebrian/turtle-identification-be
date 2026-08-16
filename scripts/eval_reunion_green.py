@@ -12,9 +12,6 @@ Protocols (--protocol):
     Query = the other left + other right photo per identity (test split).
     Same-side search only (left query -> left gallery), no flip by default.
 
-Compare research numbers (100 test queries, opposite-side + flip):
-  MD-only top-1 57%, XFeat 67%, A CalShortlist 74%.
-
 Example:
   uv run python scripts/eval_reunion_green.py \\
     --data-dir /Users/abui/@code/sides-matching/data/ReunionTurtles
@@ -169,7 +166,7 @@ def build_gallery(df: pd.DataFrame, registry, settings) -> EvalGallery:
         identity = str(row["identity"])
         turtle_id = identity_to_uuid[identity]
         photo_id = uuid5(NS_REUNION, f"{identity}:{path.name}")
-        emb = registry.mega_descriptor.encode_path(path, flip=False).detach().cpu().numpy()
+        emb = registry.miewid.encode_path(path, flip=False).detach().cpu().numpy()
         feat = registry.xfeat.extract_features(path, flip=False)
         photos.append(
             GalleryPhoto(
@@ -194,7 +191,7 @@ def build_gallery(df: pd.DataFrame, registry, settings) -> EvalGallery:
 
 @dataclass(frozen=True)
 class QueryEval:
-    md_hit: bool
+    miewid_hit: bool
     xfeat_hit: bool
     cal_photo_hit: bool
     cal_ind_hit: bool
@@ -219,7 +216,7 @@ def evaluate_query(
 ) -> QueryEval:
     flip = settings.match_query_flip
     query_embedding = (
-        registry.mega_descriptor.encode_path(query_path, flip=flip).detach().cpu().numpy()
+        registry.miewid.encode_path(query_path, flip=flip).detach().cpu().numpy()
     )
 
     if same_side_only:
@@ -295,7 +292,7 @@ def evaluate_query(
     cal_ind_hit = bool(ranked and ranked[0][0] == true_uuid)
 
     return QueryEval(
-        md_hit=md_hit,
+        miewid_hit=md_hit,
         xfeat_hit=xfeat_hit,
         cal_photo_hit=cal_photo_hit,
         cal_ind_hit=cal_ind_hit,
@@ -324,7 +321,7 @@ def main() -> None:
     if calibrators is None:
         raise SystemExit(
             f"Calibrators missing in {settings.calibrator_dir}; "
-            "run scripts/fit_default_calibrators.py"
+            "run scripts/fit_miewid_calibrators.py"
         )
 
     df = filter_bilateral_df(load_reunion_green(args.data_dir))
@@ -348,8 +345,8 @@ def main() -> None:
         print("  same-side: left query -> left gallery only, right -> right")
 
     t0 = time.time()
-    print("Loading models and indexing gallery (MD + XFeat)...")
-    registry = load_models(settings, include_mega_descriptor=True)
+    print("Loading models and indexing gallery (MiewID + XFeat)...")
+    registry = load_models(settings)
     gallery = build_gallery(gallery_df, registry, settings)
     print(f"  indexed {len(gallery.photos)} photos in {time.time() - t0:.1f}s")
 
@@ -376,7 +373,7 @@ def main() -> None:
             exclude_gallery_index=exclude_index,
             true_identity=str(row["identity"]),
         )
-        md_hits[i] = result.md_hit
+        md_hits[i] = result.miewid_hit
         xfeat_hits[i] = result.xfeat_hit
         cal_photo_hits[i] = result.cal_photo_hit
         cal_ind_hits[i] = result.cal_ind_hit
@@ -390,16 +387,11 @@ def main() -> None:
     elapsed = time.time() - t1
 
     print(f"\n=== {args.protocol} on ReunionGreen (test n={len(test_idx)}) ===")
-    print(f"  MegaDescriptor photo top-1:        {md_top1:.3f}")
-    print(f"  MD→XFeat cascade photo top-1:      {xfeat_top1:.3f}")
+    print(f"  MiewID photo top-1:                {md_top1:.3f}")
+    print(f"  MiewID→XFeat cascade photo top-1:  {xfeat_top1:.3f}")
     print(f"  A CalShortlist photo top-1:        {cal_photo_top1:.3f}")
     print(f"  A CalShortlist individual top-1:   {cal_ind_top1:.3f}  (MatchService)")
     print(f"  query time: {elapsed:.1f}s ({elapsed / len(test_idx):.2f}s/query)")
-    if args.protocol == "research":
-        print("\n=== sides-matching reference (opposite-side + flip) ===")
-        print("  MegaDescriptor top-1:             0.570")
-        print("  MD→XFeat N=80 top-1:              0.670")
-        print("  A CalShortlist top-1:             0.740")
 
 
 if __name__ == "__main__":

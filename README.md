@@ -135,18 +135,21 @@ huggingface-cli download conservationxlabs/miewid-msv3 --cache-dir .data/models/
 
 Mount fitted calibrators at `.data/models/calibrators/miewid` before calling `/api/v1/match`.
 
-### Build locally / publish
+### Publish (GitHub Actions)
+
+Do **not** build `linux/amd64` on an Apple Silicon Mac — that runs under QEMU and is extremely slow. Publish from GitHub Actions (`ubuntu-latest`, native amd64):
+
+1. Push this repo (the workflow file must be on GitHub).
+2. GitHub → **Actions** → **Publish Docker image** → **Run workflow**.
+3. After the first successful run, set the package to **Public** in [package settings](https://github.com/users/abui-am/packages/container/turtle-identification-be/settings) if anonymous `docker pull` should work.
+
+Git tags `v*` also publish (`v0.1.0` → `:0.1.0` and `:latest`).
+
+Local Compose rebuild (only if you need to test the Dockerfile here):
 
 ```bash
 docker compose --profile app up --build
-
-IMAGE=ghcr.io/abui-am/turtle-identification-be
-docker build --platform linux/amd64 -t "$IMAGE:latest" .
-echo "$GITHUB_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
-docker push "$IMAGE:latest"
 ```
-
-Git tags `v*` also publish via `.github/workflows/docker-publish.yml`.
 
 ## Prerequisites
 
@@ -165,7 +168,6 @@ Git tags `v*` also publish via `.github/workflows/docker-publish.yml`.
 | psycopg | 3.3.4 |
 | alembic | 1.19.1 |
 | scm-xfeat | 0.1.4 |
-| timm | 1.0.28 |
 | torchvision | 0.28.0 |
 | pillow | 12.3.0 |
 | pytest | 9.1.1 |
@@ -208,7 +210,7 @@ app/
 
 ## Matching eval
 
-Same-side benchmarks (why MegaDescriptor is weak here, MiewID + XFeat LighterGlue
+Same-side benchmarks (MiewID + XFeat LighterGlue
 CalShortlist, and why pair match uses rank-1 fallback not unique top-5):
 [`docs/matching-findings.md`](docs/matching-findings.md).
 

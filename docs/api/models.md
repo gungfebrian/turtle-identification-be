@@ -43,4 +43,4 @@ Example response:
 | 503 | Smoke test failed for one or both models | `{"detail": {"status": "error", "device": "cpu", "miewid": {"status": "error", "detail": "..."}, "xfeat": {...}}}` |
 | 500 | Unhandled server error | `{"detail": "Internal server error"}` |
 
-**Frontend integration notes:** Use `/health` for process liveness. Use this endpoint to verify the matching pipeline is ready before enabling upload/match flows. Expect the first call after cold start to take longer while weights are warm. The previous `mega_descriptor` field is gone; use `miewid`.
+**Frontend integration notes:** Use `/health` for process liveness. Use this endpoint to verify the matching pipeline is ready before enabling upload/match flows. Expect the first call after cold start to take longer while weights are warm.

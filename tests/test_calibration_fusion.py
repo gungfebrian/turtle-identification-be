@@ -189,7 +189,7 @@ def test_miewid_same_side_calibrator_ranks_pos_above_neg():
 
 def test_same_side_calibrator_ranks_pos_above_neg():
     """Fit on all pairs like sides-matching Combined._fit_calibrators."""
-    path = Path("scripts/calibration_pairs/reunion_heads_same_side.npz")
+    path = Path("scripts/calibration_pairs/reunion_miewid_same_side.npz")
     if not path.is_file():
         return
     data = np.load(path)

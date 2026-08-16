@@ -11,13 +11,23 @@ import argparse
 import sys
 from pathlib import Path
 
+import numpy as np
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from app.core.config import get_settings
 from app.services.ml.calibration import fit_calibrator_bundle
-from scripts.fit_default_calibrators import load_research_pairs
+
+
+def load_research_pairs(path: Path) -> dict[str, np.ndarray]:
+    data = np.load(path)
+    required = {"md_scores", "md_hits", "xfeat_scores", "xfeat_hits"}
+    missing = required.difference(data.files)
+    if missing:
+        raise ValueError(f"{path} missing keys: {sorted(missing)}")
+    return {key: np.asarray(data[key], dtype=np.float64) for key in required}
 
 DEFAULT_PAIRS = (
     Path(__file__).resolve().parent / "calibration_pairs" / "reunion_miewid_same_side.npz"

@@ -36,12 +36,6 @@ move_and_link \
   "${HF_SRC}/hub/models--conservationxlabs--miewid-msv3" \
   "${HF_DST}/hub/models--conservationxlabs--miewid-msv3"
 move_and_link \
-  "${HF_SRC}/hub/models--BVRA--MegaDescriptor-L-384" \
-  "${HF_DST}/hub/models--BVRA--MegaDescriptor-L-384"
-move_and_link \
-  "${HF_SRC}/hub/models--timm--efficientnetv2_rw_m.agc_in1k" \
-  "${HF_DST}/hub/models--timm--efficientnetv2_rw_m.agc_in1k"
-move_and_link \
   "${HF_SRC}/modules/transformers_modules/conservationxlabs/miewid_hyphen_msv3" \
   "${HF_DST}/modules/transformers_modules/conservationxlabs/miewid_hyphen_msv3"
 

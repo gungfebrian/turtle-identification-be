@@ -23,3 +23,4 @@ def test_load_models_populates_registry_with_miewid():
     assert registry.device == torch.device("cpu")
     assert registry.miewid is fake_miewid
     assert registry.xfeat.model is fake_xfeat
+    assert not hasattr(registry, "mega_descriptor")
