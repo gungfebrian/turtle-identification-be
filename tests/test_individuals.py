@@ -73,6 +73,23 @@ def test_list_rejects_invalid_species(client):
     assert response.status_code == 422
 
 
+def test_list_search_q_matches_name_substring_only(client):
+    named = sample_individual_payload(name="Song")
+    other = sample_individual_payload(name="Idefix")
+    client.post("/api/v1/individuals", json=named)
+    client.post("/api/v1/individuals", json=other)
+
+    by_name = client.get("/api/v1/individuals", params={"q": "son"})
+    assert by_name.status_code == 200
+    names = [item["name"] for item in by_name.json()["items"]]
+    assert names == ["Song"]
+
+    by_place = client.get("/api/v1/individuals", params={"q": "Kuta"})
+    assert by_place.status_code == 200
+    assert by_place.json()["total"] == 0
+    assert by_place.json()["items"] == []
+
+
 def test_patch_individual(client):
     payload = sample_individual_payload()
     client.post("/api/v1/individuals", json=payload)

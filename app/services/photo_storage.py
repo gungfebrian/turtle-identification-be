@@ -27,6 +27,9 @@ class PhotoStorage:
     def storage_key(self, turtle_id: UUID, side: TurtleSide, ext: str) -> str:
         return f"individuals/{turtle_id}/{side.value}{ext}"
 
+    def log_storage_key(self, log_id: UUID, photo_id: UUID, ext: str) -> str:
+        return f"logs/{log_id}/{photo_id}{ext}"
+
     def absolute_path(self, storage_key: str) -> Path:
         return self._root / storage_key
 

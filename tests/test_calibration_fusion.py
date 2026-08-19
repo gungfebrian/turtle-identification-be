@@ -8,10 +8,13 @@ from uuid import uuid4
 import numpy as np
 
 from app.services.matching.fusion import (
+    SideRankedIdentity,
     calibrated_shortlist_fusion_row,
+    confidence_percent,
     dual_query_consensus,
     dual_query_prediction,
     dual_list_prediction,
+    merge_paired_identities,
     rival_margin_share,
     shortlist_order,
     unique_topk_overlap,
@@ -236,6 +239,142 @@ def test_reunion_heads_calibrator_ranks_research_score_bands():
     assert xf_pos > xf_neg
     assert fused_pos > fused_neg
     assert fused_pos < 0.15
+
+
+def test_classify_match_state_requires_absolute_and_margin_gates():
+    from app.services.matching.fusion import classify_match_state
+    from app.schemas.enums import MatchState
+
+    likely = classify_match_state(
+        fused_score=0.05,
+        confidence=0.8,
+        gallery_size=10,
+        abs_threshold=0.03,
+        margin_threshold=0.7,
+    )
+    review = classify_match_state(
+        fused_score=0.05,
+        confidence=0.4,
+        gallery_size=10,
+        abs_threshold=0.03,
+        margin_threshold=0.7,
+    )
+    none = classify_match_state(
+        fused_score=0.01,
+        confidence=0.3,
+        gallery_size=10,
+        abs_threshold=0.03,
+        margin_threshold=0.7,
+    )
+    tiny_gallery = classify_match_state(
+        fused_score=0.05,
+        confidence=1.0,
+        gallery_size=1,
+        abs_threshold=0.03,
+        margin_threshold=0.7,
+    )
+    assert likely is MatchState.LIKELY_MATCH
+    assert review is MatchState.REVIEW
+    assert none is MatchState.NO_RELIABLE_MATCH
+    assert tiny_gallery is not MatchState.LIKELY_MATCH
+    assert confidence_percent(0.80) == 80
+    assert confidence_percent(0.044 / 0.055) == 80
+    assert confidence_percent(-0.2) == 0
+    assert confidence_percent(1.4) == 100
+    assert confidence_percent(0.804) == 80
+
+
+def _side(
+    identity: str,
+    rank: int,
+    *,
+    fused: float,
+    global_score: float = 0.8,
+    confidence: float = 0.8,
+    above_threshold: bool = True,
+) -> SideRankedIdentity:
+    return SideRankedIdentity(
+        identity=identity,
+        rank=rank,
+        fused_score=fused,
+        global_score=global_score,
+        confidence=confidence,
+        above_threshold=above_threshold,
+    )
+
+
+def test_merge_paired_identities_keeps_agreed_rank1_first():
+    left = [
+        _side("Song", 1, fused=0.08, confidence=0.8),
+        _side("Maya", 2, fused=0.02, confidence=0.2),
+    ]
+    right = [
+        _side("Song", 1, fused=0.07, confidence=0.75),
+        _side("Nico", 2, fused=0.03, confidence=0.3),
+    ]
+    merged = merge_paired_identities(left, right)
+    assert merged[0].identity == "Song"
+    assert merged[0].agreed is True
+
+
+def test_merge_paired_identities_disagreement_uses_stronger_rank1():
+    left = [
+        _side("Song", 1, fused=0.08, confidence=0.8),
+        _side("Maya", 2, fused=0.02, confidence=0.2),
+    ]
+    right = [
+        _side("Nico", 1, fused=0.04, confidence=0.4),
+        _side("Song", 2, fused=0.03, confidence=0.3),
+    ]
+    merged = merge_paired_identities(left, right)
+    assert merged[0].identity == "Song"
+    assert merged[0].agreed is False
+
+
+def test_merge_paired_identities_missing_side_contributes_zero_rrf():
+    left = [
+        _side("Song", 1, fused=0.08, confidence=0.8),
+        _side("Maya", 2, fused=0.02, confidence=0.2),
+    ]
+    right = [
+        _side("Song", 1, fused=0.07, confidence=0.75),
+        _side("Nico", 2, fused=0.03, confidence=0.3),
+    ]
+    merged = merge_paired_identities(left, right, rrf_k=10)
+    maya = next(item for item in merged if item.identity == "Maya")
+    nico = next(item for item in merged if item.identity == "Nico")
+    assert maya.merge_rank_score > 0
+    assert nico.merge_rank_score > 0
+    assert maya.identity != merged[0].identity
+
+
+def test_merge_paired_identities_uses_equal_weights_when_both_below_threshold():
+    left = [
+        _side("Song", 1, fused=0.01, confidence=0.6, above_threshold=False),
+        _side("Maya", 2, fused=0.005, confidence=0.4, above_threshold=False),
+    ]
+    right = [
+        _side("Nico", 1, fused=0.01, confidence=0.55, above_threshold=False),
+        _side("Maya", 2, fused=0.004, confidence=0.4, above_threshold=False),
+    ]
+    merged = merge_paired_identities(left, right, rrf_k=10, equal_weights=False)
+    maya = next(item for item in merged if item.identity == "Maya")
+    expected = 0.5 / (10 + 2) + 0.5 / (10 + 2)
+    assert abs(maya.merge_rank_score - expected) < 1e-12
+
+
+def test_merge_paired_identities_tie_break_is_stable_by_uuid_string():
+    left = [
+        _side("Song", 1, fused=0.08, confidence=0.8),
+        _side("Aaa", 2, fused=0.02, global_score=0.1, confidence=0.2),
+    ]
+    right = [
+        _side("Song", 1, fused=0.07, confidence=0.75),
+        _side("Zzz", 2, fused=0.02, global_score=0.1, confidence=0.2),
+    ]
+    merged = merge_paired_identities(left, right)
+    remainder = [item.identity for item in merged[1:]]
+    assert remainder == sorted(remainder)
 
 
 def test_calibrate_scores_preserves_non_finite():

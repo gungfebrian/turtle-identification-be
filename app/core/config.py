@@ -34,7 +34,9 @@ class Settings(BaseSettings):
     match_shortlist_fraction: float = 0.4
     match_query_flip: bool = False
     match_min_fused_score: float = 0.03
-    match_default_limit: int = 10
+    match_margin_threshold: float = 0.7
+    match_pair_disagree_min_fused_score: float = 0.05
+    match_default_limit: int = 3
     ml_index_on_upload: bool = True
 
     miewid_model: str = "conservationxlabs/miewid-msv3"

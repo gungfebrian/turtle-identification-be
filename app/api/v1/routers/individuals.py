@@ -15,7 +15,10 @@ from app.schemas.individuals import (
     IndividualUpdate,
     PhotoRefOut,
 )
+from app.schemas.logs import LogListOut
+from app.api.v1.routers.logs import get_log_service
 from app.services.individual_service import IndividualService
+from app.services.log_service import LogService
 
 router = APIRouter(prefix="/individuals", tags=["individuals"])
 
@@ -54,6 +57,16 @@ def get_individual(
     service: IndividualService = Depends(get_individual_service),
 ) -> IndividualOut:
     return service.get(individual_id)
+
+
+@router.get("/{individual_id}/logs", response_model=LogListOut)
+def list_individual_logs(
+    individual_id: UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    service: LogService = Depends(get_log_service),
+) -> LogListOut:
+    return service.list_for_turtle(individual_id, limit=limit, offset=offset)
 
 
 @router.patch("/{individual_id}", response_model=IndividualOut)

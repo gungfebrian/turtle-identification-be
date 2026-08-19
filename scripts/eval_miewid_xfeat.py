@@ -26,9 +26,14 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from app.core.config import get_settings
+from app.schemas.enums import MatchState
 from app.services.matching.fusion import (
+    SideRankedIdentity,
     calibrated_shortlist_fusion_row,
+    classify_match_state,
+    classify_paired_match_state,
     dual_query_prediction,
+    merge_paired_identities,
     rank_from_shortlist,
     rival_margin_share,
     shortlist_order,
@@ -79,6 +84,7 @@ def build_benchmark_gallery(
     registry,
     *,
     use_bbox: bool,
+    extract_xfeat: bool = True,
 ) -> EvalGallery:
     from uuid import uuid5
 
@@ -97,7 +103,9 @@ def build_benchmark_gallery(
         identity = str(row["identity"])
         turtle_id = identity_to_uuid[identity]
         photo_id = uuid5(NS_REUNION, f"{identity}:{path.name}")
-        feat = registry.xfeat.extract_features(path, flip=False, bbox=bbox)
+        feat = None
+        if extract_xfeat:
+            feat = registry.xfeat.extract_features(path, flip=False, bbox=bbox)
         photos.append(
             GalleryPhoto(
                 photo_id=photo_id,
@@ -138,6 +146,47 @@ def identity_in_topk(ranked_identities: list[str], true_id: str, *, k: int) -> b
     return true_id in ranked_identities[: max(0, k)]
 
 
+def ranked_identities_from_scores(
+    scores: np.ndarray,
+    candidate_indices: np.ndarray,
+    identities: np.ndarray,
+) -> list[str]:
+    """Best photo cosine per identity, highest first."""
+    best: dict[str, float] = {}
+    for score, idx in zip(scores.tolist(), candidate_indices.tolist(), strict=True):
+        name = str(identities[int(idx)])
+        value = float(score)
+        if name not in best or value > best[name]:
+            best[name] = value
+    return sorted(best, key=best.get, reverse=True)
+
+
+def shortlist_n_for_fraction(n_gallery: int, fraction: float) -> int:
+    return min(int(n_gallery), max(1, round(float(fraction) * int(n_gallery))))
+
+
+def score_miewid_shortlist_fractions(
+    scores: np.ndarray,
+    candidate_indices: np.ndarray,
+    identities: np.ndarray,
+    true_id: str,
+    *,
+    fractions: tuple[float, ...],
+) -> dict[float, bool]:
+    """True identity has a photo in the top round(frac × same-side photos)."""
+    n = int(scores.size)
+    return {
+        float(frac): topk_hit(
+            scores,
+            candidate_indices,
+            identities,
+            true_id,
+            k=shortlist_n_for_fraction(n, frac),
+        )
+        for frac in fractions
+    }
+
+
 @dataclass(frozen=True)
 class DualQueryRecord:
     true_identity: str
@@ -145,6 +194,7 @@ class DualQueryRecord:
     top_identity: str
     confidence: float
     ranked_identities: tuple[str, ...] = ()
+    ranked_sides: tuple[SideRankedIdentity, ...] = ()
 
 
 def _normalize_side(side: str) -> str:
@@ -154,6 +204,22 @@ def _normalize_side(side: str) -> str:
     if text in {"right", "r", "1"}:
         return "right"
     return text
+
+
+def count_held_out_lr_pairs(df: pd.DataFrame, *, seed: int) -> dict[str, int]:
+    """Count identities that still have a held-out left and right query after the val split."""
+    _val_idx, test_idx = split_calibration_one_per_side(df, seed=seed)
+    test = df.iloc[test_idx]
+    by_id: dict[str, set[str]] = {}
+    for _, row in test.iterrows():
+        side = _normalize_side(str(row["orientation"]))
+        by_id.setdefault(str(row["identity"]), set()).add(side)
+    n_pairs = sum(1 for sides in by_id.values() if "left" in sides and "right" in sides)
+    return {
+        "n_identities": int(df["identity"].nunique()),
+        "n_test_photos": int(len(test_idx)),
+        "n_held_out_lr_pairs": int(n_pairs),
+    }
 
 
 def pair_left_right_queries(
@@ -170,6 +236,119 @@ def pair_left_right_queries(
         if left is not None and right is not None:
             pairs.append((left, right))
     return pairs
+
+
+def _record_top_side(record: DualQueryRecord) -> tuple[float, float, bool]:
+    if record.ranked_sides:
+        top = record.ranked_sides[0]
+        return float(top.fused_score), float(top.confidence), bool(top.above_threshold)
+    return 0.0, float(record.confidence), False
+
+
+def score_match_state_gates(
+    records: list[DualQueryRecord],
+    *,
+    gallery_size: int,
+    abs_threshold: float = 0.03,
+    margin_threshold: float = 0.7,
+    pair_disagree_min_fused_score: float = 0.05,
+) -> dict[str, float]:
+    """Closed-set match_state counts for single queries and L+R pairs."""
+    empty = {
+        "single_n": 0.0,
+        "single_likely_n": 0.0,
+        "single_review_n": 0.0,
+        "single_none_n": 0.0,
+        "single_likely_wrong_n": 0.0,
+        "pair_n": 0.0,
+        "pair_likely_n": 0.0,
+        "pair_review_n": 0.0,
+        "pair_none_n": 0.0,
+        "pair_likely_wrong_n": 0.0,
+        "pair_agree_n": 0.0,
+        "pair_disagree_n": 0.0,
+    }
+    if not records:
+        return empty
+
+    single_likely = single_review = single_none = single_likely_wrong = 0
+    for record in records:
+        fused, confidence, _above = _record_top_side(record)
+        state = classify_match_state(
+            fused_score=fused,
+            confidence=confidence,
+            gallery_size=gallery_size,
+            abs_threshold=abs_threshold,
+            margin_threshold=margin_threshold,
+        )
+        hit = record.top_identity == record.true_identity
+        if state is MatchState.LIKELY_MATCH:
+            single_likely += 1
+            if not hit:
+                single_likely_wrong += 1
+        elif state is MatchState.REVIEW:
+            single_review += 1
+        else:
+            single_none += 1
+
+    pairs = pair_left_right_queries(records)
+    pair_likely = pair_review = pair_none = pair_likely_wrong = pair_agree = pair_disagree = 0
+    for left, right in pairs:
+        lf, lc, la = _record_top_side(left)
+        rf, rc, ra = _record_top_side(right)
+        picked, agreed, conf = dual_query_prediction(
+            left.top_identity or None,
+            lc,
+            right.top_identity or None,
+            rc,
+        )
+        if agreed:
+            pair_agree += 1
+        else:
+            pair_disagree += 1
+        if picked is None:
+            state = MatchState.NO_RELIABLE_MATCH
+        else:
+            state = classify_paired_match_state(
+                agreed=agreed,
+                confidence=conf,
+                gallery_size=gallery_size,
+                abs_threshold=abs_threshold,
+                margin_threshold=margin_threshold,
+                pair_disagree_min_fused_score=pair_disagree_min_fused_score,
+                fused_a=lf,
+                fused_b=rf,
+                abs_ok_a=la,
+                abs_ok_b=ra,
+                confidence_a=lc,
+                confidence_b=rc,
+                has_a=bool(left.top_identity),
+                has_b=bool(right.top_identity),
+            )
+        hit = picked == left.true_identity
+        if state is MatchState.LIKELY_MATCH:
+            pair_likely += 1
+            if not hit:
+                pair_likely_wrong += 1
+        elif state is MatchState.REVIEW:
+            pair_review += 1
+        else:
+            pair_none += 1
+
+    return {
+        "single_n": float(len(records)),
+        "single_likely_n": float(single_likely),
+        "single_review_n": float(single_review),
+        "single_none_n": float(single_none),
+        "single_likely_wrong_n": float(single_likely_wrong),
+        "pair_n": float(len(pairs)),
+        "pair_likely_n": float(pair_likely),
+        "pair_review_n": float(pair_review),
+        "pair_none_n": float(pair_none),
+        "pair_likely_wrong_n": float(pair_likely_wrong),
+        "pair_agree_n": float(pair_agree),
+        "pair_disagree_n": float(pair_disagree),
+    }
 
 
 def score_dual_pairs(
@@ -234,6 +413,92 @@ def score_dual_pairs(
         "unique_top5_top1": unique_top5_hits / n,
         "list_pred_top1": list_pred_hits / n,
     }
+
+
+def _sides_for_record(record: DualQueryRecord) -> list[SideRankedIdentity]:
+    if record.ranked_sides:
+        return list(record.ranked_sides)
+    ranked = record.ranked_identities or ((record.top_identity,) if record.top_identity else ())
+    return [
+        SideRankedIdentity(
+            identity=identity,
+            rank=rank,
+            fused_score=1.0 / rank,
+            global_score=1.0 / rank,
+            confidence=record.confidence if rank == 1 else 0.0,
+            above_threshold=rank == 1,
+        )
+        for rank, identity in enumerate(ranked, start=1)
+    ]
+
+
+def score_merge_variants(
+    pairs: list[tuple[DualQueryRecord, DualQueryRecord]],
+    *,
+    rrf_k_values: tuple[int, ...] = (5, 10, 20, 60),
+) -> dict[str, float]:
+    n = len(pairs)
+    out: dict[str, float] = {"merge_n_pairs": float(n)}
+    if n == 0:
+        for rrf_k in rrf_k_values:
+            for weight_name in ("conf", "equal"):
+                prefix = f"merge_{weight_name}_k{rrf_k}"
+                out[f"{prefix}_top1"] = 0.0
+                out[f"{prefix}_top3"] = 0.0
+                out[f"{prefix}_top5"] = 0.0
+        out["merge_agree_top1"] = 0.0
+        out["merge_disagree_top1"] = 0.0
+        return out
+
+    agree_hits = 0
+    disagree_hits = 0
+    agree_n = 0
+    disagree_n = 0
+    hits: dict[str, list[bool]] = {}
+    for rrf_k in rrf_k_values:
+        for weight_name in ("conf", "equal"):
+            prefix = f"merge_{weight_name}_k{rrf_k}"
+            hits[f"{prefix}_top1"] = []
+            hits[f"{prefix}_top3"] = []
+            hits[f"{prefix}_top5"] = []
+
+    for left, right in pairs:
+        true_id = left.true_identity
+        left_sides = _sides_for_record(left)
+        right_sides = _sides_for_record(right)
+        _, agreed, _ = dual_query_prediction(
+            left.top_identity,
+            left.confidence,
+            right.top_identity,
+            right.confidence,
+        )
+        primary = merge_paired_identities(left_sides, right_sides, rrf_k=10, equal_weights=False)
+        ranked_ids = [item.identity for item in primary]
+        if agreed:
+            agree_n += 1
+            agree_hits += int(bool(ranked_ids) and ranked_ids[0] == true_id)
+        else:
+            disagree_n += 1
+            disagree_hits += int(bool(ranked_ids) and ranked_ids[0] == true_id)
+        for rrf_k in rrf_k_values:
+            for equal_weights, weight_name in ((False, "conf"), (True, "equal")):
+                merged = merge_paired_identities(
+                    left_sides,
+                    right_sides,
+                    rrf_k=rrf_k,
+                    equal_weights=equal_weights,
+                )
+                names = [item.identity for item in merged]
+                prefix = f"merge_{weight_name}_k{rrf_k}"
+                hits[f"{prefix}_top1"].append(true_id in names[:1])
+                hits[f"{prefix}_top3"].append(true_id in names[:3])
+                hits[f"{prefix}_top5"].append(true_id in names[:5])
+
+    for key, values in hits.items():
+        out[key] = float(np.mean(values)) if values else 0.0
+    out["merge_agree_top1"] = (agree_hits / agree_n) if agree_n else 0.0
+    out["merge_disagree_top1"] = (disagree_hits / disagree_n) if disagree_n else 0.0
+    return out
 
 
 def dual_pair_cases(
@@ -415,7 +680,7 @@ def _cal_shortlist_rank(
     true_identity: str,
     shortlist_n: int,
     calibrators: CalibratorBundle,
-) -> tuple[bool, str, int, float, float, float, list[str], float]:
+) -> tuple[bool, str, int, float, float, float, list[str], float, list[SideRankedIdentity]]:
     row = global_row.reshape(1, -1)
     xf = xfeat_row.reshape(1, -1)
     cal_global = calibrate_scores(calibrators.md, row)
@@ -443,14 +708,35 @@ def _cal_shortlist_rank(
     ranked = sorted(by_individual.items(), key=lambda item: (-item[1][0], -item[1][1]))
     ranked_identities = [uuid_to_identity[uid] for uid, _ in ranked]
     if not ranked:
-        return False, "", -1, 0.0, 0.0, 0.0, [], 0.0
+        return False, "", -1, 0.0, 0.0, 0.0, [], 0.0, []
 
     top_uuid, (fused, miewid_score, global_idx, xfeat_count) = ranked[0]
     top_identity = uuid_to_identity[top_uuid]
     hit = top_uuid == identity_to_uuid[true_identity]
     shares = rival_margin_share(np.array([item[1][0] for item in ranked], dtype=np.float64))
     confidence = float(shares[0]) if shares.size else 0.0
-    return hit, top_identity, global_idx, fused, miewid_score, xfeat_count, ranked_identities, confidence
+    ranked_sides = [
+        SideRankedIdentity(
+            identity=uuid_to_identity[uid],
+            rank=rank,
+            fused_score=float(item[0]),
+            global_score=float(item[1]),
+            confidence=float(share),
+            above_threshold=float(item[0]) >= 0.03,
+        )
+        for rank, ((uid, item), share) in enumerate(zip(ranked, shares, strict=True), start=1)
+    ]
+    return (
+        hit,
+        top_identity,
+        global_idx,
+        fused,
+        miewid_score,
+        xfeat_count,
+        ranked_identities,
+        confidence,
+        ranked_sides,
+    )
 
 
 @dataclass(frozen=True)
@@ -577,7 +863,7 @@ def evaluate_query(
             )
         )
 
-    cal_hit, top_identity, top_global_idx, fused_score, top_miewid, top_xfeat, _ranked, _conf = (
+    cal_hit, top_identity, top_global_idx, fused_score, top_miewid, top_xfeat, _ranked, _conf, _sides = (
         _cal_shortlist_rank(
             miewid_scores,
             miewid_xfeat_row,
@@ -693,8 +979,10 @@ def _run_cal_shortlist_compare(
 
     identities = gallery.base.df["identity"].to_numpy()
     miewid_top1 = np.zeros(len(states), dtype=bool)
+    miewid_top3 = np.zeros(len(states), dtype=bool)
     miewid_top5 = np.zeros(len(states), dtype=bool)
     lg_top1 = np.zeros(len(states), dtype=bool)
+    lg_top3 = np.zeros(len(states), dtype=bool)
     lg_top5 = np.zeros(len(states), dtype=bool)
     dual_records: list[DualQueryRecord] = []
     cal_rows = [state.cal_rows for state in states]
@@ -705,6 +993,13 @@ def _run_cal_shortlist_compare(
             identities,
             state.true_identity,
             k=1,
+        )
+        miewid_top3[i] = topk_hit(
+            state.miewid_scores,
+            state.candidate_indices,
+            identities,
+            state.true_identity,
+            k=3,
         )
         miewid_top5[i] = topk_hit(
             state.miewid_scores,
@@ -717,7 +1012,7 @@ def _run_cal_shortlist_compare(
         lg_bundle = fit_calibrator_bundle(
             md_scores=lg_s, md_hits=lg_h, xfeat_scores=lg_x, xfeat_hits=lg_xh
         )
-        _hit, top_id, _idx, _fused, _ms, _xf, ranked_ids, confidence = _cal_shortlist_rank(
+        _hit, top_id, _idx, _fused, _ms, _xf, ranked_ids, confidence, ranked_sides = _cal_shortlist_rank(
             state.miewid_scores,
             state.lg_row,
             state.candidate_indices,
@@ -728,6 +1023,7 @@ def _run_cal_shortlist_compare(
             lg_bundle,
         )
         lg_top1[i] = identity_in_topk(ranked_ids, state.true_identity, k=1)
+        lg_top3[i] = identity_in_topk(ranked_ids, state.true_identity, k=3)
         lg_top5[i] = identity_in_topk(ranked_ids, state.true_identity, k=5)
         query_row = df.iloc[int(test_idx[i])]
         dual_records.append(
@@ -737,6 +1033,7 @@ def _run_cal_shortlist_compare(
                 top_identity=top_id,
                 confidence=confidence,
                 ranked_identities=tuple(ranked_ids),
+                ranked_sides=tuple(ranked_sides),
             )
         )
 
@@ -755,9 +1052,17 @@ def _run_cal_shortlist_compare(
         f"  top-1  MiewID={float(miewid_top1.mean()):.3f}  MiewID+LG={float(lg_top1.mean()):.3f}"
     )
     print(
+        f"  top-3  MiewID={float(miewid_top3.mean()):.3f}  MiewID+LG={float(lg_top3.mean()):.3f}"
+    )
+    print(
         f"  top-5  MiewID={float(miewid_top5.mean()):.3f}  MiewID+LG={float(lg_top5.mean()):.3f}"
     )
     dual = score_dual_pairs(pair_left_right_queries(dual_records))
+    merge = score_merge_variants(pair_left_right_queries(dual_records))
+    gates = score_match_state_gates(
+        dual_records,
+        gallery_size=int(gallery.base.df["identity"].nunique()),
+    )
     print(
         f"  dual L+R pairs n={int(dual['n_pairs'])} "
         f"single_mean@1={dual['single_mean_top1']:.3f} "
@@ -767,6 +1072,30 @@ def _run_cal_shortlist_compare(
         f"unique_top5={dual['unique_top5_rate']:.3f} "
         f"unique_top5@1={dual['unique_top5_top1']:.3f} "
         f"rank1_or_top5@1={dual['list_pred_top1']:.3f}"
+    )
+    print(
+        f"  merge guarded RRF conf k10 "
+        f"top1={merge['merge_conf_k10_top1']:.3f} "
+        f"top3={merge['merge_conf_k10_top3']:.3f} "
+        f"top5={merge['merge_conf_k10_top5']:.3f} "
+        f"agree@1={merge['merge_agree_top1']:.3f} "
+        f"disagree@1={merge['merge_disagree_top1']:.3f}"
+    )
+    print(
+        f"  match_state single n={int(gates['single_n'])} "
+        f"likely={int(gates['single_likely_n'])} "
+        f"review={int(gates['single_review_n'])} "
+        f"none={int(gates['single_none_n'])} "
+        f"likely_wrong={int(gates['single_likely_wrong_n'])}"
+    )
+    print(
+        f"  match_state pair n={int(gates['pair_n'])} "
+        f"likely={int(gates['pair_likely_n'])} "
+        f"review={int(gates['pair_review_n'])} "
+        f"none={int(gates['pair_none_n'])} "
+        f"likely_wrong={int(gates['pair_likely_wrong_n'])} "
+        f"agree={int(gates['pair_agree_n'])} "
+        f"disagree={int(gates['pair_disagree_n'])}"
     )
     cases = dual_pair_cases(pair_left_right_queries(dual_records))
     disagrees = [row for row in cases if row["kind"] != "agree"]
@@ -786,8 +1115,10 @@ def _run_cal_shortlist_compare(
         n_test=len(test_idx),
         hits={
             "miewid": float(miewid_top1.mean()),
+            "miewid_top3": float(miewid_top3.mean()),
             "miewid_top5": float(miewid_top5.mean()),
             "miewid_cal_lg": float(lg_top1.mean()),
+            "miewid_cal_lg_top3": float(lg_top3.mean()),
             "miewid_cal_lg_top5": float(lg_top5.mean()),
             "dual_n_pairs": dual["n_pairs"],
             "dual_single_mean_top1": dual["single_mean_top1"],
@@ -797,8 +1128,114 @@ def _run_cal_shortlist_compare(
             "dual_unique_top5_rate": dual["unique_top5_rate"],
             "dual_unique_top5_top1": dual["unique_top5_top1"],
             "dual_list_pred_top1": dual["list_pred_top1"],
+            **{f"gate_{key}": value for key, value in gates.items()},
+            **merge,
         },
     )
+
+
+MIEWID_ONLY_FRACTIONS = (0.4, 0.5, 0.7)
+
+
+def _run_miewid_only(
+    *,
+    name: str,
+    df: pd.DataFrame,
+    test_idx: np.ndarray,
+    gallery: MiewIdGallery,
+    miewid: MiewIdEmbedder,
+    use_bbox: bool,
+    fractions: tuple[float, ...],
+) -> BenchmarkResult:
+    identities = gallery.base.df["identity"].to_numpy()
+    id_top1 = np.zeros(len(test_idx), dtype=bool)
+    id_top3 = np.zeros(len(test_idx), dtype=bool)
+    id_top5 = np.zeros(len(test_idx), dtype=bool)
+    coverage = {frac: np.zeros(len(test_idx), dtype=bool) for frac in fractions}
+    n_side: list[int] = []
+    dual_records: list[DualQueryRecord] = []
+    t1 = time.time()
+    for i, query_index in enumerate(test_idx):
+        row = df.iloc[int(query_index)]
+        query_side = str(row["orientation"])
+        true_id = str(row["identity"])
+        query_bbox = row_bbox(row, use_bbox=use_bbox)
+        query_miewid = miewid.encode_path(
+            Path(row["path"]),
+            flip=False,
+            bbox=query_bbox,
+        ).detach().cpu().numpy()
+        candidate_indices = _same_side_indices(gallery.base.df, query_side)
+        scores = gallery.miewid_embeddings[candidate_indices] @ query_miewid.astype(np.float64)
+        n_side.append(int(scores.size))
+        ranked = ranked_identities_from_scores(scores, candidate_indices, identities)
+        id_top1[i] = identity_in_topk(ranked, true_id, k=1)
+        id_top3[i] = identity_in_topk(ranked, true_id, k=3)
+        id_top5[i] = identity_in_topk(ranked, true_id, k=5)
+        hits = score_miewid_shortlist_fractions(
+            scores,
+            candidate_indices,
+            identities,
+            true_id,
+            fractions=fractions,
+        )
+        for frac, hit in hits.items():
+            coverage[frac][i] = hit
+        best_by_id: dict[str, float] = {}
+        for score, idx in zip(scores.tolist(), candidate_indices.tolist(), strict=True):
+            ident = str(identities[int(idx)])
+            value = float(score)
+            if ident not in best_by_id or value > best_by_id[ident]:
+                best_by_id[ident] = value
+        fused = np.array([best_by_id[name] for name in ranked], dtype=np.float64)
+        conf = float(rival_margin_share(fused)[0]) if ranked else 0.0
+        dual_records.append(
+            DualQueryRecord(
+                true_identity=true_id,
+                side=query_side,
+                top_identity=ranked[0] if ranked else "",
+                confidence=conf,
+                ranked_identities=tuple(ranked),
+            )
+        )
+        if (i + 1) % 20 == 0 or i + 1 == len(test_idx):
+            print(f"  queries {i + 1}/{len(test_idx)}", flush=True)
+
+    elapsed = time.time() - t1
+    print(f"  scored in {elapsed:.1f}s ({elapsed / max(len(test_idx), 1):.2f}s/query)")
+    mean_side = float(np.mean(n_side)) if n_side else 0.0
+    print(
+        f"  identity  @1={float(id_top1.mean()):.3f}  "
+        f"@3={float(id_top3.mean()):.3f}  @5={float(id_top5.mean()):.3f}  "
+        f"mean_same_side={mean_side:.1f}"
+    )
+    cov_bits = "  ".join(
+        f"@{int(frac * 100)}%={float(coverage[frac].mean()):.3f}"
+        f"(N≈{shortlist_n_for_fraction(round(mean_side), frac)})"
+        for frac in fractions
+    )
+    print(f"  photo shortlist coverage  {cov_bits}")
+    dual = score_dual_pairs(pair_left_right_queries(dual_records))
+    print(
+        f"  dual L+R pairs n={int(dual['n_pairs'])} "
+        f"fallback@1={dual['fallback_top1']:.3f} "
+        f"agree_rate={dual['agree_rate']:.3f}"
+    )
+    hits: dict[str, float] = {
+        "miewid": float(id_top1.mean()),
+        "miewid_top3": float(id_top3.mean()),
+        "miewid_top5": float(id_top5.mean()),
+        "miewid_mean_same_side": mean_side,
+        "dual_n_pairs": dual["n_pairs"],
+        "dual_fallback_top1": dual["fallback_top1"],
+        "dual_agree_rate": dual["agree_rate"],
+    }
+    for frac in fractions:
+        hits[f"miewid_shortlist_{int(frac * 100)}"] = float(coverage[frac].mean())
+        hits[f"miewid_shortlist_n_{int(frac * 100)}"] = float(
+            shortlist_n_for_fraction(round(mean_side), frac)
+        )
+    return BenchmarkResult(dataset=name, n_test=len(test_idx), hits=hits)
 
 
 def run_dataset_benchmark(
@@ -817,6 +1254,8 @@ def run_dataset_benchmark(
     max_queries: int | None = None,
     max_identities: int | None = None,
     only_cal_shortlist: bool = False,
+    miewid_only: bool = False,
+    shortlist_fractions: tuple[float, ...] = MIEWID_ONLY_FRACTIONS,
 ) -> BenchmarkResult:
     if max_identities is not None:
         keep = pd.unique(df["identity"].astype(str))[: max(0, max_identities)]
@@ -829,6 +1268,7 @@ def run_dataset_benchmark(
     print(
         f"\n{name}: identities={df['identity'].nunique()} gallery={len(gallery_df)} "
         f"test={len(test_idx)} bbox_crop={use_bbox} shortlist={shortlist_fraction}"
+        f"{' miewid_only' if miewid_only else ''}"
     )
 
     t0 = time.time()
@@ -836,9 +1276,21 @@ def run_dataset_benchmark(
         gallery_df,
         registry,
         use_bbox=use_bbox,
+        extract_xfeat=not miewid_only,
     )
     gallery = build_miewid_gallery(base_gallery, miewid, use_bbox=use_bbox)
     print(f"  indexed {len(gallery.base.photos)} photos in {time.time() - t0:.1f}s")
+
+    if miewid_only:
+        return _run_miewid_only(
+            name=name,
+            df=df,
+            test_idx=test_idx,
+            gallery=gallery,
+            miewid=miewid,
+            use_bbox=use_bbox,
+            fractions=shortlist_fractions,
+        )
 
     if only_cal_shortlist:
         return _run_cal_shortlist_compare(
@@ -983,6 +1435,18 @@ def main() -> None:
         action="store_true",
         help="Only run MiewID CalShortlist with XFeat LighterGlue",
     )
+    parser.add_argument(
+        "--miewid-only",
+        action="store_true",
+        help="Skip XFeat/LighterGlue; report identity @1/@3/@5 and photo-shortlist coverage",
+    )
+    parser.add_argument(
+        "--shortlist-fractions",
+        type=float,
+        nargs="+",
+        default=None,
+        help="Photo-shortlist fractions for --miewid-only (default: 0.4 0.5 0.7)",
+    )
     args = parser.parse_args()
 
     settings = get_settings()
@@ -991,8 +1455,13 @@ def main() -> None:
         if args.shortlist_fraction is not None
         else settings.match_shortlist_fraction
     )
+    shortlist_fractions = tuple(
+        args.shortlist_fractions
+        if args.shortlist_fractions is not None
+        else MIEWID_ONLY_FRACTIONS
+    )
     miewid_calibrators = None
-    if not args.only_cal_shortlist:
+    if not args.only_cal_shortlist and not args.miewid_only:
         miewid_calibrators = CalibratorBundle.load(Path(settings.miewid_calibrator_dir))
         if miewid_calibrators is None:
             raise SystemExit(
@@ -1005,7 +1474,8 @@ def main() -> None:
         f"shortlist_fraction={shortlist_fraction} seed={args.seed} "
         f"bbox_crop={args.bbox_crop} lighterglue={args.lighterglue or args.only_cal_shortlist} "
         f"lg_top_k={settings.xfeat_lighterglue_top_k} "
-        f"only_cal_shortlist={args.only_cal_shortlist}"
+        f"only_cal_shortlist={args.only_cal_shortlist} miewid_only={args.miewid_only} "
+        f"shortlist_fractions={shortlist_fractions}"
     )
 
     print("Loading models (once)…")
@@ -1031,15 +1501,40 @@ def main() -> None:
                 max_queries=args.max_queries,
                 max_identities=args.max_identities,
                 only_cal_shortlist=args.only_cal_shortlist,
+                miewid_only=args.miewid_only,
+                shortlist_fractions=shortlist_fractions,
             )
         )
 
-    print("\n=== SUMMARY (individual top-1 / top-5) ===")
+    print("\n=== SUMMARY (individual top-1 / top-3 / top-5) ===")
+    if results and any(key.startswith("miewid_shortlist_") for key in results[0].hits):
+        fracs = []
+        for key in results[0].hits:
+            if key.startswith("miewid_shortlist_") and not key.startswith("miewid_shortlist_n_"):
+                fracs.append(int(key.rsplit("_", 1)[-1]))
+        fracs = sorted(fracs)
+        header = (
+            f"{'dataset':<18} {'n':>4} {'sideN':>6} "
+            f"{'MiewID@1':>9} {'MiewID@3':>9} {'MiewID@5':>9} "
+            + " ".join(f"{'@'+str(p)+'%':>7}" for p in fracs)
+        )
+        print(header)
+        print("-" * len(header))
+        for row in results:
+            h = row.hits
+            cov = " ".join(f"{h[f'miewid_shortlist_{p}']:7.3f}" for p in fracs)
+            print(
+                f"{row.dataset:<18} {row.n_test:4d} "
+                f"{h.get('miewid_mean_same_side', 0.0):6.1f} "
+                f"{h['miewid']:9.3f} {h.get('miewid_top3', 0.0):9.3f} "
+                f"{h.get('miewid_top5', 0.0):9.3f} {cov}"
+            )
+        return
     if results and "miewid_cal_lg_top5" in results[0].hits:
         header = (
             f"{'dataset':<18} {'n':>4} "
-            f"{'MiewID@1':>9} {'MiewID@5':>9} "
-            f"{'Mi+LG@1':>8} {'Mi+LG@5':>8}"
+            f"{'MiewID@1':>9} {'MiewID@3':>9} {'MiewID@5':>9} "
+            f"{'Mi+LG@1':>8} {'Mi+LG@3':>8} {'Mi+LG@5':>8}"
         )
         print(header)
         print("-" * len(header))
@@ -1047,8 +1542,9 @@ def main() -> None:
             h = row.hits
             print(
                 f"{row.dataset:<18} {row.n_test:4d} "
-                f"{h['miewid']:9.3f} {h['miewid_top5']:9.3f} "
-                f"{h['miewid_cal_lg']:8.3f} {h['miewid_cal_lg_top5']:8.3f}"
+                f"{h['miewid']:9.3f} {h.get('miewid_top3', 0.0):9.3f} {h['miewid_top5']:9.3f} "
+                f"{h['miewid_cal_lg']:8.3f} {h.get('miewid_cal_lg_top3', 0.0):8.3f} "
+                f"{h['miewid_cal_lg_top5']:8.3f}"
             )
         if any("dual_n_pairs" in row.hits for row in results):
             dual_header = (
@@ -1073,6 +1569,52 @@ def main() -> None:
                     f"{h['dual_unique_top5_top1']:8.3f} "
                     f"{h['dual_list_pred_top1']:6.3f}"
                 )
+            merge_header = (
+                f"{'dataset':<18} {'pairs':>5} {'fb@1':>6} "
+                f"{'c10@1':>6} {'c10@3':>6} {'c10@5':>6} "
+                f"{'e10@1':>6} {'agree@1':>8} {'dis@1':>6}"
+            )
+            print("\n=== MERGED LIST (guarded RRF) ===")
+            print(merge_header)
+            print("-" * len(merge_header))
+            for row in results:
+                h = row.hits
+                if "merge_conf_k10_top1" not in h:
+                    continue
+                print(
+                    f"{row.dataset:<18} {int(h['dual_n_pairs']):5d} "
+                    f"{h['dual_fallback_top1']:6.3f} "
+                    f"{h['merge_conf_k10_top1']:6.3f} "
+                    f"{h['merge_conf_k10_top3']:6.3f} "
+                    f"{h['merge_conf_k10_top5']:6.3f} "
+                    f"{h['merge_equal_k10_top1']:6.3f} "
+                    f"{h['merge_agree_top1']:8.3f} "
+                    f"{h['merge_disagree_top1']:6.3f}"
+                )
+            if any("gate_single_n" in row.hits for row in results):
+                gate_header = (
+                    f"{'dataset':<18} {'n':>4} {'sLikely':>8} {'sReview':>8} "
+                    f"{'sNone':>6} {'sFA':>5} {'pLikely':>8} {'pReview':>8} "
+                    f"{'pNone':>6} {'pFA':>5}"
+                )
+                print("\n=== MATCH_STATE GATES (closed-set) ===")
+                print(gate_header)
+                print("-" * len(gate_header))
+                for row in results:
+                    h = row.hits
+                    if "gate_single_n" not in h:
+                        continue
+                    print(
+                        f"{row.dataset:<18} {int(h['gate_single_n']):4d} "
+                        f"{int(h['gate_single_likely_n']):8d} "
+                        f"{int(h['gate_single_review_n']):8d} "
+                        f"{int(h['gate_single_none_n']):6d} "
+                        f"{int(h['gate_single_likely_wrong_n']):5d} "
+                        f"{int(h['gate_pair_likely_n']):8d} "
+                        f"{int(h['gate_pair_review_n']):8d} "
+                        f"{int(h['gate_pair_none_n']):6d} "
+                        f"{int(h['gate_pair_likely_wrong_n']):5d}"
+                    )
         return
     if results and "miewid_cal_lg" in results[0].hits and "miewid_cal_mnn" not in results[0].hits:
         header = f"{'dataset':<18} {'n':>4} {'Mi+LG cal':>10}"

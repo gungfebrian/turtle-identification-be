@@ -10,7 +10,7 @@ On this same-side protocol, **MegaDescriptor-L-384 is a weak global ranker**. **
 
 That two-stage shape (global shortlist, then a learned local matcher) is the same class of pipeline [Yesharim et al. (2026)](https://www.sciencedirect.com/science/article/pii/S1574954126003493) used for Hula painted-frog photo-ID. Their numbers do **not** transfer: on frogs, zero-shot local matching dominates MiewID; on these turtle packs, MiewID is already strong and local matching only pays after calibration (see [Related literature](#related-literature-yesharim-et-al-2026)).
 
-For **two photos of the same turtle** (`POST /api/v1/match/pair`), the closed-set winner is **rank-1 agree, else the higher-confidence rank-1**. Unique top-5 overlap looks like a rescue and **loses** accuracy on Reunion Hawksbill (see [Dual L+R pair matching](#dual-lr-pair-matching)).
+For **two photos of the same turtle** (`POST /api/v1/match/pair`), the closed-set **top-1** is **rank-1 agree, else the higher-confidence rank-1**. Remaining identities are ranked with **confidence-weighted RRF (k=10)**. Unique top-5 overlap looks like a rescue and **loses** accuracy on Reunion Hawksbill (see [Dual L+R pair matching](#dual-lr-pair-matching) and [Amvrakikos merged list](#amvrakikos-merged-list-aug-2026)).
 
 ---
 
@@ -296,20 +296,60 @@ Rules compared:
 | Rank-1 or unique | Unique top-5 if it exists, else a shared rank-1 (the rejected API rule) |
 | **Fallback** | Same rank-1 → that ID; else the **higher rival-margin** rank-1 |
 
-Hawksbill is the decision pack (hardest). Green saturates; a 20-ID Green slice is too easy to choose a rule.
+Hawksbill is the decision pack (hardest). Green saturates; a 20-ID Green slice is too easy to choose a rule. Amvrakikos and Zakynthos are the loggerhead checks (seed 0, `--bbox-crop`, 18 Aug 2026).
 
 | Dataset | IDs (pairs) | Single mean | Agree-only | Unique top-5 | Rank-1 or unique | **Fallback** |
 | ------- | ----------- | ----------- | ---------- | ------------ | ---------------- | ------------ |
 | Reunion Hawksbill | 34 | 72.1% | 52.9% (18/34) | 38.2% | 67.6% | **85.3%** |
-| Reunion Green | 50 | 94.0% | 88.0% (44/50) | — | — | **94.0%** |
+| Reunion Green | 50 | 94.0% | 88.0% (44/50) | 38.0% | 92.0% | **94.0%** |
 | Reunion Green (20-ID smoke) | 20 | 100% | 100% | 20% | 100% | **100%** |
+| Amvrakikos | 50 | 81.0% | 70.0% (35/50) | 30.0% | 76.0% | **90.0%** |
+| Zakynthos | 40 | 86.3% | 75.0% (30/40) | 30.0% | 80.0% | **92.5%** |
 
 Read it this way:
 
-- **Fallback is the only dual rule that beats a single photo**, and only on Hawksbill (**+13 pp**). On Green it **ties** single (94%) — two photos do not raise closed-set top-1 when MiewID is already easy.
-- **Agree-only is high precision, low recall.** Hawksbill 18/18 agreements were correct; Green 44/44 were correct (**0 false agreements** on both packs). Forcing agreement drops Hawksbill to 52.9% and Green to 88%. Use it if the product would rather say “no ID” than guess.
-- **Unique top-5 is not a rescue.** On Hawksbill it fires on 47.1% of pairs but is only correct 38.2% of the time. Combined with shared rank-1 it is **67.6% — worse than a single photo**. On Green-20 it looks like 20% because a correct pair often shares **two** names in both top-5s (Alex *and* a distractor), so the overlap is not unique.
+- **Fallback is the only dual rule that beats a single photo.** Hawksbill **+13 pp** (72.1%→85.3%). Amvrakikos **+9 pp** (81%→90%). Zakynthos **+6 pp** (86.3%→92.5%). Green **ties** single (94%) — two photos do not raise closed-set top-1 when MiewID is already easy.
+- **Agree-only is high precision, low recall.** Hawksbill 18/18, Green 44/44, Amvrakikos 35/35, Zakynthos 30/30 agreements were correct (**0 false agreements**). Forcing agreement drops Hawksbill to 52.9%, Green to 88%, Amvrakikos to 70%, Zakynthos to 75%. Use it if the product would rather say “no ID” than guess.
+- **Unique top-5 is not a rescue.** On Hawksbill, rank-1-or-unique is **67.6% — worse than a single photo**. On Amvrakikos it is **76.0% — also worse than a single photo (81%)** and far behind fallback (90%). On Zakynthos it is **80.0% — worse than single (86.3%)** and behind fallback (92.5%). On Green-20 it looks like 20% because a correct pair often shares **two** names in both top-5s, so the overlap is not unique.
 - Do not pick a rule from Green-20. Rank-1 already always agreed there.
+
+### Reunion Green dual fallback misses
+
+Same protocol as the table (seed 0, 50 pairs, `--bbox-crop`, 18 Aug 2026). **6 of 50 pairs disagreed** on rank-1; all **44 agreements were correct** (0 false agreements). Fallback stays at **94%** (47/50) — dual does not beat a single photo on this pack. Every fallback miss comes from a **disagree pair** where the higher-confidence rank-1 was wrong.
+
+**Disagree rescued by fallback (3)** — true ID is rank-1 on one side and wins rival-margin confidence:
+
+| True | Left #1 | Right #1 | Fallback |
+| ---- | ------- | -------- | -------- |
+| Kiki-Gloria | Adelotte | Kiki-Gloria | **Kiki-Gloria** |
+| Nathanael | Leo | Nathanael | **Nathanael** |
+| Yanis | Yanis | Oma | **Yanis** |
+
+**Unique top-5 would have hit (1)** but fallback picked the wrong side:
+
+| True | Left #1 | Right #1 | Unique | Fallback (wrong) |
+| ---- | ------- | -------- | ------ | ---------------- |
+| Eynard-Loisy | Calvin | Eynard-Loisy | Eynard-Loisy | Calvin |
+
+**Fallback still wrong (2)** — stronger-confidence rank-1 was not the true ID (the other side had the correct rank-1):
+
+| True | Left #1 | Right #1 | Fallback (wrong) | Correct side |
+| ---- | ------- | -------- | ---------------- | ------------ |
+| Cleo | Idefix | Cleo | Idefix | right |
+| Ros | Calvin | Ros | Calvin | right |
+
+On **Cleo**, the true ID is rank-5 on the left (`L top5`: Idefix, Taleen, Naoki, Marlou, **Cleo**). On **Ros**, the true ID is rank-2 on the left (`Calvin`, **Ros**, …). These are not agreement failures — both sides ran valid same-side searches and the tie-break simply trusted the wrong profile.
+
+Net: Green is already easy at 94% single-photo top-1, so dual fallback **rescues nothing** vs one photo (47/50 = 94/100 query mean). The 3 fallback misses are all **disagree tie-breaks**; unique top-5 would swap one (Eynard-Loisy hit, Cleo/Ros still miss). Do not read much into Green-20 (100% fallback there); the full 50-ID pack is the reference.
+
+Reproduce the disagree dump:
+
+```bash
+uv run python scripts/eval_miewid_xfeat.py \
+  --datasets ReunionGreen \
+  --data-dir /Users/abui/@code/sides-matching/data \
+  --only-cal-shortlist --bbox-crop --shortlist-fraction 0.4
+```
 
 ### Why unique top-5 lost on Hawksbill
 
@@ -346,6 +386,92 @@ Read it this way:
 
 Net: unique overlap’s +5 rescues are already inside fallback; its −2 overrides (Mei Mei, Pacha) are extra misses. Fallback’s extra hits are Enez / Lea / Libushka / Ysee plus those two.
 
+### Why unique top-5 lost on Amvrakikos
+
+Same protocol as the table (seed 0, 50 pairs). 15 of 50 **disagreed** on rank-1. All 35 agreements were correct.
+
+**Unique top-5 rescued (3)** — true ID is rank-1 on one side and the only shared top-5 name. Fallback also hit these:
+
+| True | Left #1 | Right #1 | Unique / fallback |
+| ---- | ------- | -------- | ----------------- |
+| 08 | 08 | 36 | 08 |
+| 14 | 14 | 09 | 14 |
+| 26 | 26 | 50 | 26 |
+
+**Unique top-5 picked the wrong turtle (3)** — identity 22 would have been **correct under fallback**:
+
+| True | Left #1 | Right #1 | Unique (wrong) | Fallback |
+| ---- | ------- | -------- | -------------- | -------- |
+| 03 | 09 | 01 | 31 | miss (01) |
+| 22 | 45 | 22 | 45 | **22** |
+| 29 | 36 | 50 | 36 | miss (50) |
+
+**No unique name; fallback correct (6):** 09, 16, 18, 19, 20, 27. `rank-1 or unique` returns no guess here (sides disagree and overlap is not unique), so these are extra misses vs fallback.
+
+**Fallback still wrong (3)** — the cost of always emitting a rank-1:
+
+| True | Left #1 | Right #1 | Fallback (wrong) |
+| ---- | ------- | -------- | ---------------- |
+| 01 | 01 | 10 | 10 (left was correct) |
+| 44 | 18 | 26 | 26 |
+| 49 | 48 | 21 | 48 |
+
+Net: unique’s +3 rescues are already inside fallback; its −1 override (22) plus the 6 no-unique fallback hits explain **76% vs 90%**. Same qualitative result as Hawksbill: do not use unique overlap on the live path.
+
+### Zakynthos dual fallback (Aug 2026)
+
+Same protocol as the table (seed 0, 40 pairs, `--bbox-crop`). **10 of 40 pairs disagreed** on rank-1; all **30 agreements were correct** (0 false agreements). Fallback **92.5%** (37/40) — **+6.2 pp** over single-photo mean (86.3%). Guarded RRF conf k=10 matches fallback top-1 (92.5%) with top-3/top-5 at 95.0%.
+
+**Unique top-5 rescued (2)** — true ID is rank-1 on one side and the only shared top-5 name. Fallback also hit these:
+
+| True | Left #1 | Right #1 | Unique / fallback |
+| ---- | ------- | -------- | ----------------- |
+| t547 | t547 | t499 | t547 |
+| t584 | t584 | G17-27 | t584 |
+
+**No unique name; fallback correct (3):**
+
+| True | Left #1 | Right #1 | Fallback |
+| ---- | ------- | -------- | -------- |
+| G16-43 | G16-43 | beach031 | **G16-43** |
+| t459 | t459 | X026 | **t459** |
+| t551 | YT008 | t551 | **t551** |
+
+**One-sided rank-1 correct; fallback picked that side (2):**
+
+| True | Left #1 | Right #1 | Fallback |
+| ---- | ------- | -------- | -------- |
+| CZS20-09 | t516 | CZS20-09 | **CZS20-09** |
+| SM19-53 | SM19-53 | G18-04 | **SM19-53** |
+
+**Unique top-5 picked the wrong turtle (2)** — fallback still hit one of them:
+
+| True | Left #1 | Right #1 | Unique (wrong) | Fallback |
+| ---- | ------- | -------- | -------------- | -------- |
+| CZS20-09 | t516 | CZS20-09 | t521 | **CZS20-09** |
+| SM19-53 | SM19-53 | G18-04 | SM21-42 | **SM19-53** |
+
+**Fallback still wrong (3)** — the cost of always emitting a rank-1:
+
+| True | Left #1 | Right #1 | Fallback (wrong) | Correct side |
+| ---- | ------- | -------- | ---------------- | ------------ |
+| G16-03 | t558 | G16-03 | t558 | right |
+| t524 | t524 | t558 | t558 | left |
+| t610 | t463 | G16-43 | t463 | right (true ID rank-1 on neither side) |
+
+Net: unique’s +2 rescues are already inside fallback; rank-1-or-unique at **80%** is still below single (86.3%) and fallback (92.5%). Same qualitative result as the other packs.
+
+Reproduce:
+
+```bash
+uv run python scripts/eval_miewid_xfeat.py \
+  --datasets Zakynthos \
+  --data-dir /Users/abui/@code/sides-matching/data \
+  --only-cal-shortlist --bbox-crop --shortlist-fraction 0.4 --seed 0
+```
+
+(~7.6 min on this Mac, MPS.)
+
 ### Production
 
 `POST /api/v1/match/pair` uses **fallback** (`dual_query_prediction` in `app/services/matching/fusion.py`).
@@ -354,19 +480,146 @@ Net: unique overlap’s +5 rescues are already inside fallback; its −2 overrid
 - When `agreed`, `confidence` is `1 - (1 - c_a)(1 - c_b)` from the two rival-margin scores.
 - When not, `individual_id` / `name` / `species` still come from the stronger rank-1, and `confidence` is that side’s rival-margin. Treat as a suggestion, not an auto-assign.
 - Unique top-5 stays in the eval script only (`dual_list_prediction`). Do not put it back on the live path.
+- Rank 2+ uses **confidence-weighted RRF with k=10** after that guarded top-1 (see [Amvrakikos merged list](#amvrakikos-merged-list-aug-2026)).
 
 FE contract: [`docs/api/match.md`](api/match.md) (`POST /api/v1/match/pair`).
 
-Reproduce (prints the DUAL L+R table and Hawksbill DISAGREE dump):
+Reproduce (prints the DUAL L+R table and DISAGREE dump):
 
 ```bash
 uv run python scripts/eval_miewid_xfeat.py \
-  --datasets ReunionHawksbill ReunionGreen \
+  --datasets ReunionHawksbill ReunionGreen Amvrakikos Zakynthos \
   --data-dir /Users/abui/@code/sides-matching/data \
   --only-cal-shortlist --bbox-crop --shortlist-fraction 0.4
 ```
 
-Amvrakikos / Zakynthos were not run as dual pairs. Do not assume the Hawksbill +13 pp transfers there.
+Zakynthos-only (seed 0, ~7.6 min):
+
+```bash
+uv run python scripts/eval_miewid_xfeat.py \
+  --datasets Zakynthos --only-cal-shortlist --bbox-crop --seed 0
+```
+
+Amvrakikos-only (seed 0, ~15 min):
+
+```bash
+uv run python scripts/eval_miewid_xfeat.py \
+  --datasets Amvrakikos --only-cal-shortlist --bbox-crop --seed 0
+```
+
+---
+
+## Amvrakikos merged list (Aug 2026)
+
+Question: after the guarded fallback **top-1**, does reciprocal-rank fusion improve **top-3 / top-5** of the remaining identities on a bilateral loggerhead pack?
+
+Protocol: same as [Test methodology](#test-methodology), seed **0**, `--bbox-crop`, production 40% shortlist, MiewID-msv3 + XFeat LighterGlue CalShortlist. Merge variants: equal-weight vs confidence-weighted RRF, `k ∈ {5, 10, 20, 60}`. Guarded top-1 is independent of `k` (RRF only sorts the remainder).
+
+### Preflight
+
+Amvrakikos after the bilateral filter is **50 identities / 200 photos**. Each `one_per_side` seed holds out one left and one right per ID, so **50 valid held-out L+R query pairs** exist on seeds 0–4. Pairs were not manufactured from unknown orientations. The merge experiment is **valid**.
+
+### Seed 0 (100 queries, 50 pairs)
+
+| Metric | Value |
+| ------ | ----- |
+| Single-side mean top-1 | 0.810 |
+| Agreement rate | 0.700 (35/50) |
+| Agree-only top-1 | 0.700 |
+| Fallback top-1 | **0.900** |
+| Unique top-5 fire rate | 0.360 |
+| Unique top-5 top-1 | 0.300 |
+| Rank-1 or unique top-1 | 0.760 |
+| Guarded RRF conf k=10 top-1 / top-3 / top-5 | **0.900 / 0.900 / 0.900** |
+| Equal-weight RRF k=10 top-1 | 0.900 |
+| Agree subset top-1 | 1.000 (35/35) |
+| Disagree subset top-1 | 0.667 (10/15) |
+
+Disagreement dump (true \| L#1 \| R#1 \| unique \| fallback): 15 cases. Unique overlap **hurts** here too (`rank1_or_top5@1=0.760` vs fallback **0.900**), same qualitative result as Hawksbill.
+
+### Decision
+
+Confidence-weighted RRF **k=10** matches fallback top-1 (0.900) and does not regress. Top-3 equals top-1 on this seed: the five misses stay misses, so remainder ranking did not recover extra true IDs. Equal-weight k=10 is identical at top-1 because the guarded winner is shared.
+
+**Ship:** keep the validated fallback top-1, then **confidence-weighted RRF k=10** for ranks 2+. Do **not** add a unique-top-5 overlap bonus.
+
+Seeds 1–4 were not re-run (≈15 min/seed). Top-1 of every RRF `k` equals fallback by construction; only remainder order can change. If a later bilateral pack shows remainder RRF regressing vs the stronger side’s original order, drop RRF and keep fallback + stronger-side remainder.
+
+Reproduce:
+
+```bash
+uv run python scripts/eval_miewid_xfeat.py \
+  --datasets Amvrakikos --only-cal-shortlist --bbox-crop --seed 0
+```
+
+---
+
+## Open-set `match_state` gates
+
+Closed-set top-1 (every query identity is in the gallery) does **not** tell you when to say “no reliable match.” `match_state` is an evidence gate with two tests:
+
+1. **Absolute:** top fused score ≥ `MATCH_MIN_FUSED_SCORE` (default **0.03**; disagreement uses `MATCH_PAIR_DISAGREE_MIN_FUSED_SCORE` **0.05**).
+2. **Margin:** rival-margin `confidence` ≥ `MATCH_MARGIN_THRESHOLD` (default **0.7**) and `gallery_size >= 2`.
+
+`likely_match` only when both pass, `review` when exactly one passes, `no_reliable_match` when neither. Pair agreement additionally requires **both** side winners to pass their absolute gates.
+
+These defaults are conservative stand-ins for a site-specific open-set split (enrolled identities plus identities held out of the gallery, target ≤5% false-accept). The eval packs above are closed-set, so they cannot fit that FAR. Refit the two thresholds on a labeled unknown pool before treating `has_match` as an auto-assign.
+
+`scripts/eval_miewid_xfeat.py --only-cal-shortlist` now prints a **MATCH_STATE GATES** table (`likely` / `review` / `none` plus closed-set false-accepts: rank-1 wrong but `likely_match`) for single queries and L+R pairs.
+
+### Measured on Reunion Hawksbill (18 Aug 2026, seed 0)
+
+Thresholds were **not** fit on this data. Current defaults on 68 queries / 34 pairs:
+
+| | `likely_match` | `review` | `no_reliable_match` | Wrong @ likely |
+|--|---------------:|---------:|--------------------:|---------------:|
+| Single | 36 (52.9%) | 30 (44.1%) | 2 (2.9%) | **1/36 (2.8%)** |
+| Pair | 26 (76.5%) | 8 (23.5%) | 0 | **1/26 (3.8%)** |
+
+Rank-1 medians: correct fused=0.495 conf=0.79 vs wrong fused=0.145 conf=0.56. Margin sweep (abs=0.03): 0.5→74% prec, **0.7→97%**, 0.9→100% (n=4).
+
+### Top-3 vs top-5 list length (18 Aug 2026)
+
+Closed-set identity recall@k, Mi+LG CalShortlist, full packs. Product default is **3 cards**.
+
+| Dataset | n | @1 | **@3** | @5 | @5−@3 |
+|---------|--:|---:|-------:|---:|------:|
+| Reunion Hawksbill | 68 | 72.1% | **89.7%** | 89.7% | **0** |
+| Reunion Green | 100 | 94.0% | **97.0%** | 99.0% | +2.0 pp |
+| Amvrakikos | 100 | 81.0% | **88.0%** | 90.0% | +2.0 pp |
+| Zakynthos | 80 | 86.3% | **91.2%** | 91.2% | **0** |
+
+On Hawksbill and Zakynthos, ranks 4–5 never rescue a miss that rank 3 already missed. Eval summary now prints `@3` next to `@1` / `@5`.
+
+### MiewID-only shortlist coverage (19 Aug 2026)
+
+Same split (`one_per_side`, seed 0, `--bbox-crop`). Cosine only — no XFeat. `@k` is identity max-pool recall. `@40%` / `@50%` / `@70%` is **photo-shortlist coverage**: the true turtle has a same-side photo in the top `round(frac × n_same-side)` MiewID ranks (the N that CalShortlist would pass to LighterGlue).
+
+```bash
+uv run python scripts/eval_miewid_xfeat.py \
+  --datasets ReunionHawksbill ReunionGreen Amvrakikos Zakynthos \
+  --data-dir /Users/abui/@code/sides-matching/data \
+  --miewid-only --bbox-crop --seed 0 \
+  --shortlist-fractions 0.4 0.5 0.7
+```
+
+| Dataset | n | Same-side | Identity @1 | @3 | @5 | **@40%** | **@50%** | **@70%** | Dual fallback@1 |
+|---------|--:|----------:|------------:|---:|---:|---------:|---------:|---------:|----------------:|
+| Reunion Hawksbill | 68 | 34 | 70.6% | 88.2% | 91.2% | **95.6%** (N=14) | 97.1% (N=17) | **100%** (N=24) | 85.3% |
+| Reunion Green | 100 | 50 | 94.0% | 98.0% | 99.0% | **100%** (N=20) | 100% | 100% | 96.0% |
+| Amvrakikos | 100 | 50 | 56.0% | 74.0% | 79.0% | **95.0%** (N=20) | 97.0% (N=25) | 98.0% (N=35) | 70.0% |
+| Zakynthos | 80 | 40 | 86.3% | 91.2% | 91.2% | **93.8%** (N=16) | 96.3% (N=20) | 97.5% (N=28) | 95.0% |
+
+Default `MATCH_SHORTLIST_FRACTION=0.4` already keeps the true photo on **≥93.8%** of queries. Raising N to 50% gains about **+1.5–2.5 pp** coverage (Hawksbill, Amvrakikos, Zakynthos) and **0** on Green. 70% only finishes Hawksbill (100%) and adds **+1 pp** on the loggerhead packs — extra LighterGlue pairs, little extra recall ceiling. The remaining miss after 40% is almost never a shortlist miss on Green; on Hawksbill 3/68 queries (4.4%) drop the true photo before rerank.
+
+**CalShortlist at N=70% vs 40%** (same pipeline, 19 Aug 2026): `--only-cal-shortlist --shortlist-fraction 0.7 --bbox-crop --seed 0`.
+
+| Dataset | N (40% → 70%) | Mi+LG @1 | @3 | @5 | Dual fallback@1 | Agree | s/query |
+|---------|---------------|----------:|---:|---:|----------------:|------:|--------:|
+| Amvrakikos | 20 → 35 | 81.0% → **82.0%** | 88.0% = 88.0% | 90.0% → 91.0% | **90.0% = 90.0%** | 70% → 72% | 16.8 s |
+| Reunion Hawksbill | 14 → 24 | **72.1% = 72.1%** | 89.7% = 89.7% | 89.7% → 91.2% | **85.3% = 85.3%** | 52.9% = 52.9% | 20.2 s |
+
+Widening the shortlist does **not** lift shipped dual fallback. Amvrakikos gains **+1 pp** single-photo top-1; Hawksbill is unchanged at @1/@3. Agree remains 100% precise on both packs. Keep `MATCH_SHORTLIST_FRACTION=0.4`.
 
 ---
 
@@ -544,7 +797,7 @@ So the citation supports **why we shortlist with MiewID and rerank with a LightG
 
 Shipped on `/api/v1/match`: MiewID-msv3 index + query, same-side gallery, XFeat **LighterGlue** CalShortlist. JSON uses `global_score` (MiewID cosine) and `local_match` (LighterGlue count). Re-index photos after the 2152-d migration.
 
-Shipped on `/api/v1/match/pair`: same CalShortlist per photo, then **rank-1 agree else higher-confidence rank-1**. Unique top-5 overlap is eval-only — it was **worse than a single photo** on Reunion Hawksbill (67.6% vs 72.1%; fallback **85.3%**). See [Dual L+R pair matching](#dual-lr-pair-matching).
+Shipped on `/api/v1/match/pair`: same CalShortlist per photo, then **rank-1 agree else higher-confidence rank-1**, remainder via **confidence-weighted RRF k=10**. Unique top-5 overlap is eval-only — it was **worse than a single photo** on Reunion Hawksbill (67.6% vs 72.1%; fallback **85.3%**) and on Amvrakikos seed 0 (30% vs fallback 90%). See [Dual L+R pair matching](#dual-lr-pair-matching) and [Amvrakikos merged list](#amvrakikos-merged-list-aug-2026).
 
 Still open:
 

@@ -2,17 +2,18 @@
 
 Turtle identity records (`sea_turtle_profile`) and left/right identity photos
 (`turtle_photo`). Per-encounter fields — **behavior**, **notes**, **timestamp**,
-**location** — belong on logs (`turtle_log`), not on individuals. See
-[data-model.md](./data-model.md).
+**location**, **measurements**, **body condition** — belong on logs (`turtle_log`),
+not on individuals. See [data-model.md](./data-model.md) and [logs.md](./logs.md).
 
-**Save flow (New Individual screen):**
+**Save flow (New Individual screen):** several JSON + photo PUT calls, not one
+multipart mega-endpoint. Full sequence: [logs.md — New Individual client transaction](./logs.md#new-individual-client-transaction).
 
-1. `POST /api/v1/individuals` — create profile (name, species, sex only).
-2. `PUT /api/v1/individuals/{id}/photos/left` — upload left identity photo.
-3. `PUT /api/v1/individuals/{id}/photos/right` — upload right identity photo.
+1. `POST /api/v1/individuals` — name, species, sex, six-digit `profile_code`, optional `first_seen_date` and `current_health_status`.
+2. `PUT /api/v1/individuals/{id}/photos/left` and/or `.../right` — identity fingerprints (matching gallery).
+3. First `turtle_log` via `POST /api/v1/logs` (cold start) or `PATCH /api/v1/logs/{pending_id}` (from matching).
+4. Markings and extra photos on that log.
 
-Photo uploads are idempotent; safe to retry. Behavior and notes will be sent on log
-create in a later slice.
+Photo uploads are idempotent; safe to retry. `Turtle #001` is `name`, not `profile_code`.
 
 ---
 
@@ -32,9 +33,12 @@ create in a later slice.
 | Field | Type | Required | Constraints | Notes |
 |-------|------|----------|-------------|-------|
 | `id` | UUID | yes | | Client-generated offline |
-| `name` | string | yes | min length 1 | e.g. `Turtle #001` |
+| `name` | string | yes | min length 1 | e.g. `Turtle #001` — display name, not the code |
 | `species` | string | yes | See `TurtleSpecies` | Canonical lowercase string |
 | `sex` | string | no | See `TurtleSex` | Defaults to `unknown` |
+| `profile_code` | string | yes | exactly six digits | Client-generated; duplicate → `409` |
+| `current_health_status` | string | no | `unknown`, `healthy`, `scarred`, `injured` | Snapshot for list/match badges; default `unknown` |
+| `first_seen_date` | datetime | no | | Form “First Recorded”. Default server `now` when omitted. The first log `timestamp` must use the same value. |
 
 Extra fields (`behavior`, `notes`, `place_name`, `latitude`, `longitude`, `meta_*`)
 are rejected with `422`.
@@ -46,7 +50,10 @@ Example request:
   "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   "name": "Turtle #001",
   "species": "green",
-  "sex": "unknown"
+  "sex": "unknown",
+  "profile_code": "000001",
+  "current_health_status": "unknown",
+  "first_seen_date": "2026-08-14T08:30:00Z"
 }
 ```
 
@@ -60,7 +67,13 @@ Example response:
   "name": "Turtle #001",
   "species": "green",
   "sex": "unknown",
+  "profile_code": "000001",
+  "current_health_status": "unknown",
   "first_seen_date": "2026-08-14T08:30:00Z",
+  "last_seen_date": null,
+  "last_seen_location": null,
+  "total_sightings": 0,
+  "latest_measurements": null,
   "meta_created_at": "2026-08-14T08:30:00Z",
   "meta_edited_at": "2026-08-14T08:30:00Z",
   "photos": {
@@ -75,13 +88,20 @@ Example response:
 | Status | Condition | Example body |
 |--------|-----------|--------------|
 | 409 | Duplicate `id` | `{"detail": "Individual already exists"}` |
-| 422 | Validation error (invalid species, extra fields) | `{"detail": [...]}` |
+| 409 | Duplicate `profile_code` | `{"detail": "Profile code already exists"}` |
+| 422 | Validation error (invalid species, `profile_code` not six digits, extra fields) | `{"detail": [...]}` |
 
 **Idempotency & side effects:** Not idempotent on `id` — duplicate UUID returns 409.
 Does not compute embeddings yet.
 
 **Frontend integration notes:** Map the Species dropdown to canonical `TurtleSpecies`
-values (`green`, not `"Green turtle"`). Do not send Behavior or Notes on this endpoint.
+values (`green`, not `"Green turtle"`). Do not send Behavior, Notes, or measurements
+on this endpoint. Health badges on cards use `current_health_status` (a profile
+snapshot), not historical log `body_condition`. After the first log with
+`body_condition` is saved, GET this profile again to see the updated snapshot.
+A turtle with no logs returns `last_seen_date: null`, `total_sightings: 0`,
+`latest_measurements: null`. Photo `url` values are relative paths — prefix the
+API origin.
 
 ---
 
@@ -95,7 +115,7 @@ values (`green`, not `"Green turtle"`). Do not send Behavior or Notes on this en
 
 | Name | Type | Required | Notes |
 |------|------|----------|-------|
-| `q` | string | no | Case-insensitive substring match on `name` |
+| `q` | string | no | Case-insensitive substring match on `name` only. Does **not** search `profile_code` or last-seen place. |
 | `species` | string | no | One of `TurtleSpecies` values |
 | `limit` | int | no | Default 50, max 200 |
 | `offset` | int | no | Default 0 |
@@ -114,7 +134,13 @@ Example response:
       "name": "Turtle #001",
       "species": "green",
       "sex": "unknown",
+      "profile_code": "000001",
+      "current_health_status": "unknown",
       "first_seen_date": "2026-08-14T08:30:00Z",
+      "last_seen_date": null,
+      "last_seen_location": null,
+      "total_sightings": 0,
+      "latest_measurements": null,
       "meta_created_at": "2026-08-14T08:30:00Z",
       "meta_edited_at": "2026-08-14T08:30:00Z",
       "photos": {
@@ -138,7 +164,7 @@ Example response:
 |--------|-----------|--------------|
 | 422 | Invalid `species` query value | `{"detail": [...]}` |
 
-Soft-deleted individuals are excluded.
+Soft-deleted individuals are excluded. `q` matches `name` only; location search is not implemented.
 
 ---
 
@@ -158,7 +184,44 @@ Soft-deleted individuals are excluded.
 
 **Response — success** (`200`, schema `IndividualOut`)
 
-Same shape as create response.
+Same shape as create. Derived fields:
+
+| Field | Meaning |
+|-------|---------|
+| `last_seen_date` / `last_seen_location` | Newest non-deleted log `timestamp` / `place_name`, or `null` |
+| `total_sightings` | Count of non-deleted logs |
+| `latest_measurements` | Newest log that has at least one of CCL / CCW / weight; includes `log_id` and `timestamp`. Nullables are preserved. |
+
+```json
+{
+  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "name": "Turtle #001",
+  "species": "green",
+  "sex": "unknown",
+  "profile_code": "000001",
+  "current_health_status": "scarred",
+  "first_seen_date": "2026-08-14T08:30:00Z",
+  "last_seen_date": "2026-08-17T09:00:00Z",
+  "last_seen_location": "Kuta beach",
+  "total_sightings": 2,
+  "latest_measurements": {
+    "curved_carapace_length": 72.5,
+    "curved_carapace_width": null,
+    "weight": 61.0,
+    "log_id": "c0a1b2d3-e4f5-6789-abcd-ef1234567890",
+    "timestamp": "2026-08-17T09:00:00Z"
+  },
+  "meta_created_at": "2026-08-14T08:30:00Z",
+  "meta_edited_at": "2026-08-17T09:01:00Z",
+  "photos": {
+    "left": {
+      "url": "/api/v1/individuals/a1b2c3d4-e5f6-7890-abcd-ef1234567890/photos/left",
+      "capture_date": "2026-08-14T08:31:00Z"
+    },
+    "right": null
+  }
+}
+```
 
 **Response — errors**
 
@@ -170,7 +233,7 @@ Same shape as create response.
 
 ## PATCH /api/v1/individuals/{id}
 
-**Summary:** Partially update profile metadata (name, species, sex).
+**Summary:** Partially update profile metadata (name, species, sex, code, health, first seen).
 
 **Auth:** none
 
@@ -187,6 +250,9 @@ Same shape as create response.
 | `name` | string | no | min length 1 | |
 | `species` | string | no | `TurtleSpecies` | |
 | `sex` | string | no | `TurtleSex` | |
+| `profile_code` | string | no | exactly six digits | Duplicate → `409` |
+| `current_health_status` | string | no | `HealthStatus` | Snapshot; logs remain historical |
+| `first_seen_date` | datetime | no | | |
 
 Example request:
 
@@ -204,6 +270,7 @@ Example request:
 | Status | Condition | Example body |
 |--------|-----------|--------------|
 | 404 | Unknown or soft-deleted id | `{"detail": "Individual not found"}` |
+| 409 | Duplicate `profile_code` | `{"detail": "Profile code already exists"}` |
 | 422 | Validation error | `{"detail": [...]}` |
 
 ---
@@ -231,6 +298,12 @@ Example request:
 | 404 | Unknown or already deleted | `{"detail": "Individual not found"}` |
 
 **Idempotency & side effects:** Does not delete photo files on disk.
+
+---
+
+## GET /api/v1/individuals/{id}/logs
+
+Paginated encounter timeline. Documented in [logs.md](./logs.md#get-apiv1individualsindividual_idlogs).
 
 ---
 
@@ -330,3 +403,5 @@ Replacing a photo deletes the previous file on disk.
 **`TurtleSex`:** `male`, `female`, `unknown`
 
 **`TurtleSide`:** `left`, `right`
+
+**`HealthStatus`:** `unknown`, `healthy`, `scarred`, `injured` — profile snapshot for badges, not a match score and not historical body-condition assessments.

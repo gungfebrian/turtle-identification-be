@@ -1,5 +1,6 @@
 """Tests for match gallery filtering and MiewID + LighterGlue scoring."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -11,7 +12,7 @@ import torch.nn.functional as F
 from app.core.config import Settings
 from app.models.turtle_photo import EMBEDDING_DIM
 from app.repositories.gallery_repository import GalleryPhoto
-from app.schemas.enums import TurtleSide
+from app.schemas.enums import HealthStatus, MatchState, TurtleSide
 from app.schemas.match import MatchCandidateOut, MatchQueryOut, MatchResultOut
 from app.services.matching.match_service import MatchService
 from app.services.ml.calibration import fit_calibrator_bundle
@@ -72,6 +73,10 @@ def test_match_query_uses_miewid_and_lighterglue(tmp_path: Path):
     service = MatchService(MagicMock(), settings, registry)
     service._gallery_repo = MagicMock()
     service._gallery_repo.list_indexed_photos.return_value = [hit, miss]
+    service._individual_repo = MagicMock()
+    service._individual_repo.list_by_ids.return_value = []
+    service._log_repo = MagicMock()
+    service._log_repo.latest_for_turtles.return_value = {}
     query_path = tmp_path / "query.jpg"
     query_path.write_bytes(b"fake")
     service._storage.absolute_path = lambda key: query_path
@@ -93,6 +98,9 @@ def test_match_query_uses_miewid_and_lighterglue(tmp_path: Path):
     assert result.candidates[0].local_match == 180
     assert result.candidates[0].confidence > result.candidates[1].confidence
     assert abs(result.candidates[0].confidence + result.candidates[1].confidence - 1.0) < 1e-9
+    assert result.candidates[0].confidence_percent == int(round(result.candidates[0].confidence * 100))
+    assert result.match_state.value in {"likely_match", "review", "no_reliable_match"}
+    assert result.has_match is (result.match_state.value == "likely_match")
     payload = result.candidates[0].model_dump()
     assert "global_score" in payload
     assert "local_match" in payload
@@ -114,6 +122,7 @@ def _candidate(
         rank=rank,
         fused_score=0.05,
         confidence=confidence,
+        confidence_percent=int(round(min(max(confidence, 0.0), 1.0) * 100)),
         global_score=0.8,
         global_calibrated=0.1,
         local_match=200,
@@ -196,3 +205,75 @@ def test_combine_dual_matches_keeps_rank1_when_top5_shares_two_names():
     out = MatchService.combine_dual_matches(photo_a, photo_b)
     assert out.agreed is True
     assert out.individual_id == alex
+    assert out.confidence_percent == 95
+    assert out.match_state is MatchState.LIKELY_MATCH
+    assert out.has_match is True
+    assert [item.individual_id for item in out.candidates] == [alex, blake]
+    assert out.candidates[0].rank == 1
+    assert out.candidates[0].confidence_percent >= out.candidates[1].confidence_percent
+
+
+def test_combine_dual_matches_disagreement_keeps_stronger_rank1_first():
+    song = uuid4()
+    maya = uuid4()
+    photo_a = _match_result(
+        [
+            _candidate(turtle_id=song, name="Song", confidence=0.8, rank=1),
+            _candidate(turtle_id=maya, name="Maya", confidence=0.2, rank=2),
+        ]
+    )
+    photo_b = _match_result(
+        [
+            _candidate(turtle_id=maya, name="Maya", confidence=0.4, rank=1),
+            _candidate(turtle_id=song, name="Song", confidence=0.3, rank=2),
+        ]
+    )
+    out = MatchService.combine_dual_matches(photo_a, photo_b)
+    assert out.agreed is False
+    assert out.individual_id == song
+    assert out.candidates[0].individual_id == song
+    assert out.match_state is MatchState.LIKELY_MATCH
+
+
+def test_combine_dual_matches_agreement_is_review_if_one_side_below_threshold():
+    turtle_id = uuid4()
+    weak = _candidate(turtle_id=turtle_id, confidence=0.8, rank=1)
+    weak = weak.model_copy(update={"above_threshold": False, "fused_score": 0.01})
+    photo_a = _match_result([weak])
+    photo_b = _match_result([_candidate(turtle_id=turtle_id, confidence=0.75, rank=1)])
+    out = MatchService.combine_dual_matches(photo_a, photo_b)
+    assert out.agreed is True
+    assert out.match_state is MatchState.REVIEW
+    assert out.has_match is False
+
+
+def test_enrich_candidates_adds_profile_and_last_seen():
+    turtle_id = uuid4()
+    settings = Settings(calibrator_dir=".", xfeat_cache_root=".")
+    service = MatchService(MagicMock(), settings, MagicMock())
+    seen_at = datetime(2026, 8, 10, 7, 0, tzinfo=UTC)
+    photo = MagicMock()
+    photo.meta_deleted_at = None
+    photo.side = "left"
+    photo.capture_date = seen_at
+    profile = MagicMock()
+    profile.id = turtle_id
+    profile.profile_code = "000042"
+    profile.name = "Song"
+    profile.species = "green"
+    profile.current_health_status = "scarred"
+    profile.photos = [photo]
+    service._individual_repo = MagicMock()
+    service._individual_repo.list_by_ids.return_value = [profile]
+    log = MagicMock()
+    log.timestamp = seen_at
+    log.place_name = "Kuta beach"
+    service._log_repo = MagicMock()
+    service._log_repo.latest_for_turtles.return_value = {turtle_id: log}
+
+    out = service._enrich_candidates([_candidate(turtle_id=turtle_id)])
+    assert out[0].profile_code == "000042"
+    assert out[0].current_health_status is HealthStatus.SCARRED
+    assert out[0].last_seen_date == seen_at
+    assert out[0].last_seen_location == "Kuta beach"
+    assert out[0].photo_url == f"/api/v1/individuals/{turtle_id}/photos/left"

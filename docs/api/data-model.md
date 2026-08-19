@@ -39,15 +39,22 @@ The animal's identity — fields that do not change between sightings.
 | `name` | text | no | Display label, e.g. `Turtle #001` |
 | `species` | enum | no | See `TurtleSpecies` |
 | `sex` | enum | no | See `TurtleSex`; defaults to `unknown` |
-| `first_seen_date` | timestamptz | no | Server-assigned on create |
+| `profile_code` | char(6) | no | Client-generated, unique, exactly six digits |
+| `current_health_status` | enum | no | See `HealthStatus`; snapshot, default `unknown` |
+| `first_seen_date` | timestamptz | no | Form “First Recorded”; server `now` if omitted |
 | `meta_created_at` | timestamptz | no | Server bookkeeping |
 | `meta_edited_at` | timestamptz | no | Server bookkeeping |
 | `meta_deleted_at` | timestamptz | yes | Soft-delete tombstone |
 
 ### Derived — do not store
 
-`last_seen_date`, `last_seen_location`, and `last_seen_coordinate` must be computed
-from the newest related log:
+`last_seen_date`, `last_seen_location`, `total_sightings`, and `latest_measurements`
+must be computed from logs — do not store them on the profile. `latest_measurements`
+is the newest non-deleted log that contains at least one of CCL / CCW / weight.
+
+`current_health_status` is a **snapshot** for list/match badges. The log’s
+`body_condition` remains the historical source. Creating or patching a log that has
+both `turtle_id` and `body_condition` updates the snapshot.
 
 ```sql
 SELECT timestamp, place_name, latitude, longitude
@@ -81,9 +88,15 @@ One encounter. Everything that can differ between two sightings lives here.
 | `is_injured` | bool | yes | Only when `status_kind = 'stranded'` |
 | `suspected_cause` | text | yes | Only when `status_kind = 'deceased'` |
 | `status_other` | text | yes | Only when `status_kind = 'other'` |
-| `body_condition` | enum | yes | See `BodyCondition` |
+| `body_condition` | enum | yes | See `BodyCondition` (`healthy` / `scarred` / `injured`) |
+| `body_condition_notes` | text | yes | |
 | `behavior` | text | yes | Per-encounter; from New Individual form |
 | `notes` | text | yes | Per-encounter remarks |
+| `curved_carapace_length` | double | yes | cm — curved carapace length; must be `> 0` if set |
+| `curved_carapace_width` | double | yes | cm |
+| `weight` | double | yes | kg |
+| `identification_method` | enum | yes | How the log was attached. See `IdentificationMethod`. Null while pending. |
+| `match_confidence` | double | yes | Rival-margin `confidence` at confirm time (0–1). Not P(correct ID). |
 | `recorded_by` | text/UUID | yes | User who logged it |
 | `meta_created_at` | timestamptz | no | Server bookkeeping |
 | `meta_edited_at` | timestamptz | no | Server bookkeeping |
@@ -112,7 +125,8 @@ Enforce the pairing with a check constraint so the invariant survives the flatte
 
 ```sql
 ALTER TABLE turtle_log ADD CONSTRAINT status_payload_valid CHECK (
-  (status_kind = 'nesting'   AND is_injured IS NULL AND suspected_cause IS NULL)
+  (status_kind = 'sighting' AND total_eggs IS NULL AND is_injured IS NULL AND suspected_cause IS NULL)
+  OR (status_kind = 'nesting'   AND is_injured IS NULL AND suspected_cause IS NULL)
   OR (status_kind = 'stranded'  AND total_eggs IS NULL AND suspected_cause IS NULL)
   OR (status_kind = 'deceased'  AND total_eggs IS NULL AND is_injured IS NULL)
   OR (status_kind IN ('false_crawl', 'other'))
@@ -210,9 +224,13 @@ are the client's canonical strings.
 Sex is only reliably determined in adults (by tail length), so `unknown` is a normal
 long-term value for juveniles, not a data-entry failure.
 
-**`TurtleStatus`** — `nesting`, `false_crawl`, `stranded`, `deceased`, `other`
+**`TurtleStatus`** — `sighting`, `nesting`, `false_crawl`, `stranded`, `deceased`, `other`
 
-**`BodyCondition`** — `good`, `fair`, `poor`
+**`IdentificationMethod`** — `photo_match`, `manual`, `flipper_tag`, `new_individual`
+
+**`BodyCondition`** — `healthy`, `scarred`, `injured` (per-encounter assessment)
+
+**`HealthStatus`** — `unknown`, `healthy`, `scarred`, `injured` (profile snapshot; includes `unknown`)
 
 **`BodyRegion`** — `head`, `carapace`, `front_flipper_left`, `front_flipper_right`, `rear_flipper_left`, `rear_flipper_right`, `tail`
 
@@ -233,18 +251,16 @@ later**, which is the reason to add them up front.
 
 ### `identification_method` on `turtle_log`
 
-How a log got attached to its profile.
+Implemented on `turtle_log` (`identification_method`, `match_confidence`). Send on confirm PATCH:
 
-| Column | Type | Null |
-|---|---|---|
-| `identification_method` | enum | yes |
-| `match_confidence` | double | yes |
+| Value | When |
+|---|---|
+| `photo_match` | User accepted the pre-highlighted rank-1 |
+| `manual` | User picked another card (or disagree override) |
+| `flipper_tag` | Identified from a physical tag |
+| `new_individual` | Created a new profile then PATCHed the pending log |
 
-Values: `photo_match`, `manual`, `flipper_tag`, `new_individual`.
-
-Without this, a 62%-confidence automatic match is indistinguishable from a
-human-confirmed one. You can never audit bad matches or bulk-recheck them after
-improving the matching model, because the information was never captured.
+`match_confidence` is the chosen card’s rival-margin at confirm time.
 
 ### `turtle_tag`
 
@@ -278,14 +294,9 @@ the logs and there is no undo. Filter `WHERE merged_into IS NULL` for normal lis
 
 ### Morphometrics on `turtle_log`
 
-| Column | Type | Null | Notes |
-|---|---|---|---|
-| `curved_carapace_length` | double | yes | cm — the standard field measurement |
-| `curved_carapace_width` | double | yes | cm |
-| `weight` | double | yes | kg |
-
-Per-encounter, so you get a growth curve for free. All optional; most logs won't have
-them.
+Implemented on `turtle_log` (`curved_carapace_length`, `curved_carapace_width`, `weight`).
+See the table above. Per-encounter so a growth curve is free. All optional; must be
+strictly positive when sent.
 
 ### Sync bookkeeping
 

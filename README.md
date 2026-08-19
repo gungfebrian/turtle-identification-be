@@ -27,6 +27,16 @@ print('Models cached.')
 
 ### Start the API
 
+One command (Postgres if needed, migrations, then uvicorn):
+
+```bash
+./scripts/run.sh
+```
+
+`./scripts/run.sh --help` lists flags (`--no-ml`, `--skip-db`, `--with-ui`, `--port`).
+
+Or start uvicorn yourself after Postgres is up:
+
 ```bash
 uv run uvicorn app.main:app --reload --port 8000
 ```
@@ -64,8 +74,13 @@ Opens a browser UI to create individuals, upload left/right photos, browse the g
 After the first setup, you only need:
 
 ```bash
-./scripts/dev-up.sh          # Postgres (skip if already running)
-uv run uvicorn app.main:app --reload --port 8000
+./scripts/run.sh
+```
+
+Postgres-only (no API):
+
+```bash
+./scripts/dev-up.sh
 ```
 
 Stop Postgres:

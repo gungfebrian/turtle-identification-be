@@ -14,6 +14,22 @@ class DuplicateIndividualError(DomainError):
     pass
 
 
+class DuplicateProfileCodeError(DomainError):
+    pass
+
+
+class LogNotFoundError(DomainError):
+    pass
+
+
+class DuplicateLogError(DomainError):
+    pass
+
+
+class MarkingNotFoundError(DomainError):
+    pass
+
+
 class PhotoNotFoundError(DomainError):
     pass
 
@@ -50,6 +66,26 @@ def register_exception_handlers(app: FastAPI) -> None:
         _request: Request, _exc: DuplicateIndividualError
     ) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": "Individual already exists"})
+
+    @app.exception_handler(DuplicateProfileCodeError)
+    async def duplicate_profile_code_handler(
+        _request: Request, _exc: DuplicateProfileCodeError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": "Profile code already exists"})
+
+    @app.exception_handler(LogNotFoundError)
+    async def log_not_found_handler(_request: Request, _exc: LogNotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": "Log not found"})
+
+    @app.exception_handler(DuplicateLogError)
+    async def duplicate_log_handler(_request: Request, _exc: DuplicateLogError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": "Log already exists"})
+
+    @app.exception_handler(MarkingNotFoundError)
+    async def marking_not_found_handler(
+        _request: Request, _exc: MarkingNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": "Marking not found"})
 
     @app.exception_handler(InvalidImageError)
     async def invalid_image_handler(_request: Request, exc: InvalidImageError) -> JSONResponse:

@@ -7,14 +7,22 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.exceptions import (
     DuplicateIndividualError,
+    DuplicateProfileCodeError,
     IndividualNotFoundError,
     PhotoNotFoundError,
 )
 from app.core.ml_state import ModelRegistry
 from app.models.sea_turtle_profile import SeaTurtleProfile
 from app.repositories.individual_repository import IndividualRepository
-from app.schemas.enums import TurtleSide, TurtleSpecies
-from app.schemas.individuals import IndividualCreate, IndividualOut, IndividualUpdate, PhotoRefOut
+from app.repositories.log_repository import LogRepository
+from app.schemas.enums import HealthStatus, TurtleSide, TurtleSpecies
+from app.schemas.individuals import (
+    IndividualCreate,
+    IndividualOut,
+    IndividualUpdate,
+    LatestMeasurementsOut,
+    PhotoRefOut,
+)
 from app.services.ml.embedding_indexer import EmbeddingIndexer
 from app.services.ml.xfeat_cache import XFeatCache
 from app.services.photo_storage import PhotoStorage
@@ -29,6 +37,7 @@ class IndividualService:
     ) -> None:
         self._db = db
         self._repo = IndividualRepository(db)
+        self._logs = LogRepository(db)
         self._storage = PhotoStorage(settings)
         self._settings = settings
         self._registry = registry
@@ -41,13 +50,17 @@ class IndividualService:
     def create(self, payload: IndividualCreate) -> IndividualOut:
         if self._repo.get_by_id_include_deleted(payload.id) is not None:
             raise DuplicateIndividualError()
+        if self._repo.get_by_profile_code(payload.profile_code) is not None:
+            raise DuplicateProfileCodeError()
         now = datetime.now(UTC)
         profile = SeaTurtleProfile(
             id=payload.id,
             name=payload.name,
             species=payload.species.value,
             sex=payload.sex.value,
-            first_seen_date=now,
+            first_seen_date=payload.first_seen_date or now,
+            profile_code=payload.profile_code,
+            current_health_status=payload.current_health_status.value,
             meta_created_at=now,
             meta_edited_at=now,
         )
@@ -82,6 +95,15 @@ class IndividualService:
             profile.species = payload.species.value
         if payload.sex is not None:
             profile.sex = payload.sex.value
+        if payload.profile_code is not None:
+            existing = self._repo.get_by_profile_code(payload.profile_code)
+            if existing is not None and existing.id != profile.id:
+                raise DuplicateProfileCodeError()
+            profile.profile_code = payload.profile_code
+        if payload.current_health_status is not None:
+            profile.current_health_status = payload.current_health_status.value
+        if payload.first_seen_date is not None:
+            profile.first_seen_date = payload.first_seen_date
         updated = self._repo.update(profile)
         return self._to_out(updated)
 
@@ -153,12 +175,29 @@ class IndividualService:
                 url=f"/api/v1/individuals/{profile.id}/photos/{photo.side}",
                 capture_date=photo.capture_date,
             )
+        latest = self._logs.latest_for_turtle(profile.id)
+        measured = self._logs.latest_with_measurements(profile.id)
+        measurements = None
+        if measured is not None:
+            measurements = LatestMeasurementsOut(
+                curved_carapace_length=measured.curved_carapace_length,
+                curved_carapace_width=measured.curved_carapace_width,
+                weight=measured.weight,
+                log_id=measured.id,
+                timestamp=measured.timestamp,
+            )
         return IndividualOut(
             id=profile.id,
             name=profile.name,
             species=profile.species,
             sex=profile.sex,
+            profile_code=profile.profile_code,
+            current_health_status=HealthStatus(profile.current_health_status),
             first_seen_date=profile.first_seen_date,
+            last_seen_date=None if latest is None else latest.timestamp,
+            last_seen_location=None if latest is None else latest.place_name,
+            total_sightings=self._logs.count_for_turtle(profile.id),
+            latest_measurements=measurements,
             meta_created_at=profile.meta_created_at,
             meta_edited_at=profile.meta_edited_at,
             photos=photos,

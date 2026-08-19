@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -14,17 +15,27 @@ from app.core.config import Settings
 from app.core.exceptions import CalibratorNotConfiguredError, EmptyGalleryError, PhotoNotFoundError
 from app.core.ml_state import ModelRegistry
 from app.repositories.gallery_repository import GalleryPhoto, GalleryRepository
-from app.schemas.enums import TurtleSide
+from app.repositories.individual_repository import IndividualRepository
+from app.repositories.log_repository import LogRepository
+from app.schemas.enums import HealthStatus, MatchState, TurtleSide
+from app.schemas.individuals import PhotoRefOut
 from app.schemas.match import (
     CompareMatchOut,
     DualMatchResultOut,
     MatchCandidateOut,
     MatchQueryOut,
     MatchResultOut,
+    PairedCandidateOut,
+    SideEvidenceOut,
 )
 from app.services.matching.fusion import (
+    SideRankedIdentity,
     calibrated_shortlist_fusion_row,
+    classify_match_state,
+    classify_paired_match_state,
+    confidence_percent,
     dual_query_prediction,
+    merge_paired_identities,
     rival_margin_share,
     shortlist_order,
 )
@@ -66,6 +77,8 @@ class MatchService:
         self._settings = settings
         self._registry = registry
         self._gallery_repo = GalleryRepository(db)
+        self._individual_repo = IndividualRepository(db)
+        self._log_repo = LogRepository(db)
         self._storage = PhotoStorage(settings)
         self._xfeat_cache = XFeatCache(Path(settings.xfeat_cache_root), registry.xfeat)
         self._calibrators = CalibratorBundle.load(Path(settings.calibrator_dir))
@@ -151,7 +164,7 @@ class MatchService:
         shares = rival_margin_share(np.array([item.fused_score for item in ranked], dtype=np.float64))
         threshold = self._settings.match_min_fused_score
         candidates: list[MatchCandidateOut] = []
-        for rank, (item, confidence) in enumerate(zip(ranked[:limit], shares[:limit], strict=True), start=1):
+        for rank, (item, confidence) in enumerate(zip(ranked, shares, strict=True), start=1):
             candidates.append(
                 MatchCandidateOut(
                     individual_id=item.photo.turtle_id,
@@ -160,26 +173,47 @@ class MatchService:
                     rank=rank,
                     fused_score=item.fused_score,
                     confidence=float(confidence),
+                    confidence_percent=confidence_percent(float(confidence)),
                     global_score=item.global_score,
                     global_calibrated=item.global_calibrated,
                     local_match=int(item.local_match),
                     local_calibrated=item.local_calibrated,
                     matched_photo_id=item.photo.photo_id,
                     matched_photo_side=item.photo.side,
+                    photo_url=f"/api/v1/individuals/{item.photo.turtle_id}/photos/{item.photo.side}",
                     above_threshold=item.fused_score >= threshold,
                 )
             )
+        displayed = candidates[:limit]
+        displayed = self._enrich_candidates(displayed)
+        top = candidates[0] if candidates else None
+        state = classify_match_state(
+            fused_score=0.0 if top is None else top.fused_score,
+            confidence=0.0 if top is None else top.confidence,
+            gallery_size=n_gallery,
+            abs_threshold=self._settings.match_min_fused_score,
+            margin_threshold=self._settings.match_margin_threshold,
+        )
 
         return MatchResultOut(
             method=self.METHOD,
             query=MatchQueryOut(side=query_side, flipped=flip),
-            candidates=candidates,
+            candidates=displayed,
             gallery_size=n_gallery,
             shortlist_size=shortlist_n,
+            match_state=state,
+            has_match=state is MatchState.LIKELY_MATCH,
         )
 
     @staticmethod
-    def combine_dual_matches(photo_a: MatchResultOut, photo_b: MatchResultOut) -> DualMatchResultOut:
+    def combine_dual_matches(
+        photo_a: MatchResultOut,
+        photo_b: MatchResultOut,
+        *,
+        abs_threshold: float = 0.03,
+        margin_threshold: float = 0.7,
+        pair_disagree_min_fused_score: float = 0.05,
+    ) -> DualMatchResultOut:
         top_a = photo_a.candidates[0] if photo_a.candidates else None
         top_b = photo_b.candidates[0] if photo_b.candidates else None
         picked, agreed, confidence = dual_query_prediction(
@@ -188,14 +222,61 @@ class MatchService:
             None if top_b is None else top_b.individual_id,
             0.0 if top_b is None else top_b.confidence,
         )
+        by_id: dict[UUID, MatchCandidateOut] = {item.individual_id: item for item in photo_a.candidates}
+        for item in photo_b.candidates:
+            by_id.setdefault(item.individual_id, item)
+        left_list, right_list, left_map, right_map = _merge_inputs(photo_a, photo_b)
+        merged = merge_paired_identities(
+            [_side_ranked(item) for item in left_list],
+            [_side_ranked(item) for item in right_list],
+        )
+        paired: list[PairedCandidateOut] = []
+        for item in merged:
+            source = by_id[UUID(item.identity)]
+            left_src = left_map.get(source.individual_id)
+            right_src = right_map.get(source.individual_id)
+            paired.append(
+                PairedCandidateOut(
+                    individual_id=source.individual_id,
+                    name=source.name,
+                    species=source.species,
+                    profile_code=source.profile_code,
+                    rank=item.rank,
+                    merge_rank_score=item.merge_rank_score,
+                    confidence=item.confidence,
+                    confidence_percent=item.confidence_percent,
+                    agreed=item.agreed,
+                    left=_side_evidence(item.left_rank, item.left_fused, left_src),
+                    right=_side_evidence(item.right_rank, item.right_fused, right_src),
+                    photos={"left": None, "right": None},
+                    last_seen_date=source.last_seen_date,
+                    last_seen_location=source.last_seen_location,
+                    current_health_status=source.current_health_status,
+                )
+            )
+        gallery_size = max(photo_a.gallery_size, photo_b.gallery_size)
         if picked is None:
             return DualMatchResultOut(
                 photo_a=photo_a,
                 photo_b=photo_b,
                 agreed=False,
                 confidence=0.0,
+                confidence_percent=0,
+                candidates=paired,
+                match_state=MatchState.NO_RELIABLE_MATCH,
+                has_match=False,
             )
         winner = top_a if top_a is not None and top_a.individual_id == picked else top_b
+        state = _paired_match_state(
+            agreed=agreed,
+            confidence=confidence,
+            top_a=top_a,
+            top_b=top_b,
+            gallery_size=gallery_size,
+            abs_threshold=abs_threshold,
+            margin_threshold=margin_threshold,
+            pair_disagree_min_fused_score=pair_disagree_min_fused_score,
+        )
         return DualMatchResultOut(
             photo_a=photo_a,
             photo_b=photo_b,
@@ -204,6 +285,10 @@ class MatchService:
             name=None if winner is None else winner.name,
             species=None if winner is None else winner.species,
             confidence=confidence,
+            confidence_percent=confidence_percent(confidence),
+            candidates=paired,
+            match_state=state,
+            has_match=state is MatchState.LIKELY_MATCH,
         )
 
     def match_query_photo_pair(
@@ -215,18 +300,28 @@ class MatchService:
         query_side_b: TurtleSide,
         limit: int,
     ) -> DualMatchResultOut:
-        inner_limit = max(limit, 5)
         photo_a = self.match_query_photo(
             query_path=query_path_a,
             query_side=query_side_a,
-            limit=inner_limit,
+            limit=max(limit, 10_000),
         )
         photo_b = self.match_query_photo(
             query_path=query_path_b,
             query_side=query_side_b,
-            limit=inner_limit,
+            limit=max(limit, 10_000),
         )
-        return self.combine_dual_matches(photo_a, photo_b)
+        combined = self.combine_dual_matches(
+            photo_a,
+            photo_b,
+            abs_threshold=self._settings.match_min_fused_score,
+            margin_threshold=self._settings.match_margin_threshold,
+            pair_disagree_min_fused_score=self._settings.match_pair_disagree_min_fused_score,
+        )
+        combined.candidates = self._enrich_paired(combined.candidates)
+        combined.photo_a.candidates = combined.photo_a.candidates[:limit]
+        combined.photo_b.candidates = combined.photo_b.candidates[:limit]
+        combined.candidates = combined.candidates[:limit]
+        return combined
 
     def compare_indexed_photos(
         self,
@@ -329,3 +424,165 @@ class MatchService:
         )
         arr = (tensor[0].detach().cpu().permute(1, 2, 0).numpy() * 255.0).clip(0, 255)
         return Image.fromarray(arr.astype(np.uint8))
+
+    def _enrich_candidates(self, candidates: list[MatchCandidateOut]) -> list[MatchCandidateOut]:
+        summaries = self._card_summaries([item.individual_id for item in candidates])
+        enriched: list[MatchCandidateOut] = []
+        for item in candidates:
+            extra = summaries.get(item.individual_id)
+            if extra is None:
+                enriched.append(item)
+                continue
+            matched = extra.photos.get(item.matched_photo_side)
+            enriched.append(
+                item.model_copy(
+                    update={
+                        "profile_code": extra.profile_code,
+                        "last_seen_date": extra.last_seen_date,
+                        "last_seen_location": extra.last_seen_location,
+                        "current_health_status": extra.current_health_status,
+                        "photo_url": item.photo_url if matched is None else matched.url,
+                    }
+                )
+            )
+        return enriched
+
+    def _enrich_paired(self, candidates: list[PairedCandidateOut]) -> list[PairedCandidateOut]:
+        summaries = self._card_summaries([item.individual_id for item in candidates])
+        enriched: list[PairedCandidateOut] = []
+        for item in candidates:
+            extra = summaries.get(item.individual_id)
+            if extra is None:
+                enriched.append(item)
+                continue
+            enriched.append(
+                item.model_copy(
+                    update={
+                        "profile_code": extra.profile_code,
+                        "name": extra.name,
+                        "species": extra.species,
+                        "photos": extra.photos,
+                        "last_seen_date": extra.last_seen_date,
+                        "last_seen_location": extra.last_seen_location,
+                        "current_health_status": extra.current_health_status,
+                    }
+                )
+            )
+        return enriched
+
+    def _card_summaries(self, individual_ids: list[UUID]) -> dict[UUID, _CardSummary]:
+        if not individual_ids:
+            return {}
+        profiles = self._individual_repo.list_by_ids(individual_ids)
+        latest_logs = self._log_repo.latest_for_turtles(individual_ids)
+        summaries: dict[UUID, _CardSummary] = {}
+        for profile in profiles:
+            photos: dict[str, PhotoRefOut | None] = {"left": None, "right": None}
+            for photo in profile.photos:
+                if photo.meta_deleted_at is not None:
+                    continue
+                photos[photo.side] = PhotoRefOut(
+                    url=f"/api/v1/individuals/{profile.id}/photos/{photo.side}",
+                    capture_date=photo.capture_date,
+                )
+            latest = latest_logs.get(profile.id)
+            summaries[profile.id] = _CardSummary(
+                profile_code=profile.profile_code,
+                name=profile.name,
+                species=profile.species,
+                current_health_status=HealthStatus(profile.current_health_status),
+                last_seen_date=None if latest is None else latest.timestamp,
+                last_seen_location=None if latest is None else latest.place_name,
+                photos=photos,
+            )
+        return summaries
+
+
+@dataclass(frozen=True)
+class _CardSummary:
+    profile_code: str
+    name: str
+    species: str
+    current_health_status: HealthStatus
+    last_seen_date: datetime | None
+    last_seen_location: str | None
+    photos: dict[str, PhotoRefOut | None]
+
+
+def _side_ranked(item: MatchCandidateOut) -> SideRankedIdentity:
+    return SideRankedIdentity(
+        identity=str(item.individual_id),
+        rank=item.rank,
+        fused_score=item.fused_score,
+        global_score=item.global_score,
+        confidence=item.confidence,
+        above_threshold=item.above_threshold,
+    )
+
+
+def _side_evidence(
+    rank: int | None,
+    fused_score: float | None,
+    source: MatchCandidateOut | None,
+) -> SideEvidenceOut:
+    return SideEvidenceOut(
+        rank=rank,
+        fused_score=fused_score,
+        confidence=None if source is None else source.confidence,
+        confidence_percent=None if source is None else source.confidence_percent,
+    )
+
+
+def _merge_inputs(
+    photo_a: MatchResultOut,
+    photo_b: MatchResultOut,
+) -> tuple[
+    list[MatchCandidateOut],
+    list[MatchCandidateOut],
+    dict[UUID, MatchCandidateOut],
+    dict[UUID, MatchCandidateOut],
+]:
+    """Choose RRF inputs: anatomical L/R when sides differ, else photo_a/photo_b."""
+    a_left = photo_a.query.side == TurtleSide.LEFT
+    b_left = photo_b.query.side == TurtleSide.LEFT
+    if a_left and not b_left:
+        left_list, right_list = photo_a.candidates, photo_b.candidates
+    elif b_left and not a_left:
+        left_list, right_list = photo_b.candidates, photo_a.candidates
+    else:
+        left_list, right_list = photo_a.candidates, photo_b.candidates
+    return (
+        left_list,
+        right_list,
+        {item.individual_id: item for item in left_list},
+        {item.individual_id: item for item in right_list},
+    )
+
+
+def _paired_match_state(
+    *,
+    agreed: bool,
+    confidence: float,
+    top_a: MatchCandidateOut | None,
+    top_b: MatchCandidateOut | None,
+    gallery_size: int,
+    abs_threshold: float,
+    margin_threshold: float,
+    pair_disagree_min_fused_score: float,
+) -> MatchState:
+    return classify_paired_match_state(
+        agreed=agreed,
+        confidence=confidence,
+        gallery_size=gallery_size,
+        abs_threshold=abs_threshold,
+        margin_threshold=margin_threshold,
+        pair_disagree_min_fused_score=pair_disagree_min_fused_score,
+        fused_a=0.0 if top_a is None else top_a.fused_score,
+        fused_b=0.0 if top_b is None else top_b.fused_score,
+        abs_ok_a=bool(top_a is not None and top_a.above_threshold),
+        abs_ok_b=bool(top_b is not None and top_b.above_threshold),
+        confidence_a=0.0 if top_a is None else top_a.confidence,
+        confidence_b=0.0 if top_b is None else top_b.confidence,
+        has_a=top_a is not None,
+        has_b=top_b is not None,
+    )

@@ -194,3 +194,13 @@ class ApiClient:
         r = self._client.post("/api/v1/match/compare", json=payload)
         r.raise_for_status()
         return r.json()
+
+    def create_log(self, payload: dict[str, Any]) -> dict[str, Any]:
+        r = self._client.post("/api/v1/logs", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    def patch_log(self, log_id: UUID, payload: dict[str, Any]) -> dict[str, Any]:
+        r = self._client.patch(f"/api/v1/logs/{log_id}", json=payload)
+        r.raise_for_status()
+        return r.json()

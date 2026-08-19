@@ -121,6 +121,7 @@ def sample_individual_payload(**overrides):
         "name": "Turtle #001",
         "species": "green",
         "sex": "unknown",
+        "profile_code": f"{uuid4().int % 1_000_000:06d}",
     }
     payload.update(overrides)
     return payload

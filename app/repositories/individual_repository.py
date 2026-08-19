@@ -32,6 +32,30 @@ class IndividualRepository:
         )
         return self.db.scalar(stmt)
 
+    def get_by_profile_code(self, profile_code: str) -> SeaTurtleProfile | None:
+        stmt = (
+            select(SeaTurtleProfile)
+            .options(selectinload(SeaTurtleProfile.photos))
+            .where(
+                SeaTurtleProfile.profile_code == profile_code,
+                SeaTurtleProfile.meta_deleted_at.is_(None),
+            )
+        )
+        return self.db.scalar(stmt)
+
+    def list_by_ids(self, individual_ids: list[UUID]) -> list[SeaTurtleProfile]:
+        if not individual_ids:
+            return []
+        stmt = (
+            select(SeaTurtleProfile)
+            .options(selectinload(SeaTurtleProfile.photos))
+            .where(
+                SeaTurtleProfile.id.in_(individual_ids),
+                SeaTurtleProfile.meta_deleted_at.is_(None),
+            )
+        )
+        return list(self.db.scalars(stmt).all())
+
     def list_individuals(
         self,
         *,

@@ -16,9 +16,19 @@ class SeaTurtleProfile(Base, MetaTimestampsMixin):
     species: Mapped[str] = mapped_column(String, nullable=False)
     sex: Mapped[str] = mapped_column(String, nullable=False, default="unknown")
     first_seen_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    profile_code: Mapped[str] = mapped_column(String(6), nullable=False, unique=True)
+    current_health_status: Mapped[str] = mapped_column(
+        String,
+        nullable=False,
+        default="unknown",
+    )
 
     photos: Mapped[list["TurtlePhoto"]] = relationship(
         "TurtlePhoto",
         back_populates="turtle",
         cascade="all, delete-orphan",
+    )
+    logs: Mapped[list["TurtleLog"]] = relationship(
+        "TurtleLog",
+        back_populates="turtle",
     )
