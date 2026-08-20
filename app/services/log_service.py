@@ -17,7 +17,7 @@ from app.models.log_photo import LogPhoto
 from app.models.turtle_log import TurtleLog
 from app.repositories.individual_repository import IndividualRepository
 from app.repositories.log_repository import LogRepository
-from app.schemas.enums import BodyCondition, MarkingKind, TurtleStatus
+from app.schemas.enums import BodyCondition, IdentificationMethod, MarkingKind, TurtleStatus
 from app.schemas.logs import (
     LogCreate,
     LogListOut,
@@ -103,6 +103,7 @@ class LogService:
             meta_created_at=now,
             meta_edited_at=now,
         )
+        self._require_both_identity_photos(log)
         created = self._repo.create(log)
         self._sync_profile_health(created)
         return self._to_out(created)
@@ -114,6 +115,31 @@ class LogService:
         if self._individuals.get_by_id(turtle_id) is None:
             raise IndividualNotFoundError()
         items, total = self._repo.list_for_turtle(turtle_id, limit=limit, offset=offset)
+        return LogListOut(
+            items=[self._to_out(item) for item in items],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    def list_all(
+        self,
+        *,
+        since: datetime | None,
+        until: datetime | None,
+        identified_only: bool,
+        has_coordinates: bool,
+        limit: int,
+        offset: int,
+    ) -> LogListOut:
+        items, total = self._repo.list_all(
+            since=since,
+            until=until,
+            identified_only=identified_only,
+            has_coordinates=has_coordinates,
+            limit=limit,
+            offset=offset,
+        )
         return LogListOut(
             items=[self._to_out(item) for item in items],
             total=total,
@@ -174,6 +200,7 @@ class LogService:
             suspected_cause=log.suspected_cause,
             status_other=log.status_other,
         )
+        self._require_both_identity_photos(log)
         updated = self._repo.update(log)
         self._sync_profile_health(updated)
         return self._to_out(updated)
@@ -302,6 +329,22 @@ class LogService:
         if marking is None:
             raise MarkingNotFoundError()
         return marking
+
+    def _require_both_identity_photos(self, log: TurtleLog) -> None:
+        if log.identification_method != IdentificationMethod.NEW_INDIVIDUAL.value:
+            return
+        if log.turtle_id is None:
+            raise DomainError("New individuals must be assigned a turtle before confirmation")
+        profile = self._individuals.get_by_id(log.turtle_id)
+        if profile is None:
+            raise IndividualNotFoundError()
+        sides = {
+            photo.side
+            for photo in profile.photos
+            if photo.meta_deleted_at is None
+        }
+        if "left" not in sides or "right" not in sides:
+            raise DomainError("New individuals require both left and right identity photos")
 
     def _sync_profile_health(self, log: TurtleLog) -> None:
         if log.turtle_id is None or log.body_condition is None:

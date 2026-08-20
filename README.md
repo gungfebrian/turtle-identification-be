@@ -233,3 +233,4 @@ CalShortlist, and why pair match uses rank-1 fallback not unique top-5):
 
 - OpenAPI: http://localhost:8000/docs
 - FE integration notes: [`docs/api/`](docs/api/)
+- iOS app wiring: [`docs/ios-integration.md`](docs/ios-integration.md)

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from app.schemas.enums import MatchState
 from app.services.matching.fusion import (
     SideRankedIdentity,
     calibrated_shortlist_fusion_row,
@@ -15,6 +16,7 @@ from app.services.matching.fusion import (
     dual_query_prediction,
     dual_list_prediction,
     merge_paired_identities,
+    public_candidates,
     rival_margin_share,
     shortlist_order,
     unique_topk_overlap,
@@ -277,6 +279,14 @@ def test_classify_match_state_requires_absolute_and_margin_gates():
     assert review is MatchState.REVIEW
     assert none is MatchState.NO_RELIABLE_MATCH
     assert tiny_gallery is not MatchState.LIKELY_MATCH
+
+
+def test_public_candidates_empties_only_no_reliable_match_when_enabled():
+    ranked = ["song", "maya"]
+    assert public_candidates(ranked, MatchState.NO_RELIABLE_MATCH, empty_on_no_reliable=True) == []
+    assert public_candidates(ranked, MatchState.REVIEW, empty_on_no_reliable=True) == ranked
+    assert public_candidates(ranked, MatchState.LIKELY_MATCH, empty_on_no_reliable=True) == ranked
+    assert public_candidates(ranked, MatchState.NO_RELIABLE_MATCH, empty_on_no_reliable=False) == ranked
     assert confidence_percent(0.80) == 80
     assert confidence_percent(0.044 / 0.055) == 80
     assert confidence_percent(-0.2) == 0

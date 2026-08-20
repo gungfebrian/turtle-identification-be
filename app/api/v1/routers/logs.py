@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
@@ -34,6 +35,26 @@ def create_log(
     service: LogService = Depends(get_log_service),
 ) -> LogOut:
     return service.create(payload)
+
+
+@router.get("", response_model=LogListOut)
+def list_logs(
+    since: datetime | None = Query(default=None),
+    until: datetime | None = Query(default=None),
+    identified_only: bool = Query(default=True),
+    has_coordinates: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    service: LogService = Depends(get_log_service),
+) -> LogListOut:
+    return service.list_all(
+        since=since,
+        until=until,
+        identified_only=identified_only,
+        has_coordinates=has_coordinates,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/{log_id}", response_model=LogOut)

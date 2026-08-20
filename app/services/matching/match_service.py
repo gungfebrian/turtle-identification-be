@@ -36,6 +36,7 @@ from app.services.matching.fusion import (
     confidence_percent,
     dual_query_prediction,
     merge_paired_identities,
+    public_candidates,
     rival_margin_share,
     shortlist_order,
 )
@@ -89,6 +90,7 @@ class MatchService:
         query_path: Path,
         query_side: TurtleSide,
         limit: int,
+        empty_on_no_reliable: bool | None = None,
     ) -> MatchResultOut:
         if self._calibrators is None:
             raise CalibratorNotConfiguredError(
@@ -193,6 +195,13 @@ class MatchService:
             gallery_size=n_gallery,
             abs_threshold=self._settings.match_min_fused_score,
             margin_threshold=self._settings.match_margin_threshold,
+        )
+        displayed = public_candidates(
+            displayed,
+            state,
+            empty_on_no_reliable=empty_on_no_reliable
+            if empty_on_no_reliable is not None
+            else self._settings.match_empty_candidates_on_no_reliable_match,
         )
 
         return MatchResultOut(
@@ -304,11 +313,13 @@ class MatchService:
             query_path=query_path_a,
             query_side=query_side_a,
             limit=max(limit, 10_000),
+            empty_on_no_reliable=False,
         )
         photo_b = self.match_query_photo(
             query_path=query_path_b,
             query_side=query_side_b,
             limit=max(limit, 10_000),
+            empty_on_no_reliable=False,
         )
         combined = self.combine_dual_matches(
             photo_a,
@@ -321,6 +332,31 @@ class MatchService:
         combined.photo_a.candidates = combined.photo_a.candidates[:limit]
         combined.photo_b.candidates = combined.photo_b.candidates[:limit]
         combined.candidates = combined.candidates[:limit]
+        if not self._settings.match_empty_candidates_on_no_reliable_match:
+            return combined
+        combined.candidates = public_candidates(
+            combined.candidates,
+            combined.match_state,
+            empty_on_no_reliable=True,
+        )
+        combined.photo_a = combined.photo_a.model_copy(
+            update={
+                "candidates": public_candidates(
+                    combined.photo_a.candidates,
+                    combined.photo_a.match_state,
+                    empty_on_no_reliable=True,
+                )
+            }
+        )
+        combined.photo_b = combined.photo_b.model_copy(
+            update={
+                "candidates": public_candidates(
+                    combined.photo_b.candidates,
+                    combined.photo_b.match_state,
+                    empty_on_no_reliable=True,
+                )
+            }
+        )
         return combined
 
     def compare_indexed_photos(

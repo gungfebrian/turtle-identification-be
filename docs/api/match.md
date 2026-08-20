@@ -138,7 +138,7 @@ Example response (Combined-scale posteriors; values are small by design):
   - Review: otherwise
   - If `gallery_size == 1`, show “only turtle in gallery”, not 100%.
 - Default the result list to **3 cards** (`limit=3`). On Reunion Hawksbill and Zakynthos, recall@3 equals recall@5. Optional “Show more” requests `limit=5`. List length is not `match_state`.
-- **`match_state`** is an **evidence gate** on rank-1, not proof that no enrolled turtle exists. Always show the ranked list. Copy and CTAs:
+- **`match_state`** is an **evidence gate** on rank-1, not proof that no enrolled turtle exists. When `MATCH_EMPTY_CANDIDATES_ON_NO_RELIABLE_MATCH=true` (default), `no_reliable_match` returns `candidates: []` — still **200**, not 409; do not treat it as an empty gallery. Set the env var to `false` to return the ranked list again. Copy and CTAs:
 
   | `match_state` | Banner | Primary CTA | Pre-select rank-1? |
   |---------------|--------|-------------|--------------------|
@@ -148,9 +148,9 @@ Example response (Combined-scale posteriors; values are small by design):
 
   - `has_match: true` only when `likely_match`.
   - A gallery with fewer than two identities cannot return `likely_match`.
-  - Do **not** say “not in the database” or “no results” when `candidates.length > 0`.
+  - With the default empty-list flag, `candidates.length === 0` on `no_reliable_match` means weak evidence, not “not in the database”.
 - Create the encounter **before or after** match as a pending log: `POST /api/v1/logs` `{ "turtle_id": null, ... }`. Confirm with `PATCH /api/v1/logs/{pending_log_id}` `{ "turtle_id": "...", "identification_method": "photo_match"|"manual", "match_confidence": <rank-1 confidence> }`. There is no match-session id.
-- **“Make a new individual” is offered only after `POST /match/pair` still returns `match_state !== likely_match`.** Single-photo `review` / `no_reliable_match` must capture the opposite side first. New individual: `POST /individuals` → `PUT` identity photos → **PATCH the same pending log** with `identification_method: "new_individual"` (do not POST a second log).
+- **“Make a new individual” is offered only after both left and right photos are captured and `POST /match/pair` still returns `match_state !== likely_match`.** Single-photo `review` / `no_reliable_match` must capture the opposite side first. New individual: `POST /individuals` → `PUT` **both** identity photos (`left` and `right`) → **PATCH the same pending log** with `identification_method: "new_individual"` (do not POST a second log). Confirming without both identity photos returns **422**.
 - Tapping a card opens a **compare grid on the client**. No compare-session API: you already have the query crop(s) and each candidate’s identity photo URLs. One uploaded photo → one row (`query | candidate same-side`). Optional `POST /api/v1/match/overlay` draws LighterGlue threads on a selected row.
 
 ---
@@ -257,7 +257,7 @@ When rank-1 IDs differ, `agreed` is false, `individual_id` / `name` / `species` 
 
 **Frontend integration notes:**
 
-- Render `candidates` as the match-result cards (not two independent lists). Keep `photo_a` / `photo_b` for diagnostics. Default **`limit=3`**.
+- Render `candidates` as the match-result cards (not two independent lists). Keep `photo_a` / `photo_b` for diagnostics. Default **`limit=3`**. When `match_state` is `no_reliable_match` and `MATCH_EMPTY_CANDIDATES_ON_NO_RELIABLE_MATCH=true` (default), merged `candidates` and each nested `photo_a.candidates` / `photo_b.candidates` are empty arrays.
 - Badge: `confidence_percent` (for example `80%`). Color with High / Medium / Review. Label it as **separation from the next candidate**, never a match probability. Do not show `merge_rank_score` or `fused_score * 100`.
 - Compare-on-tap: **two rows** when both sides were uploaded (`query left | candidate left`, `query right | candidate right`). Optional overlay per row via `POST /api/v1/match/overlay`.
 - Pair-level `match_state` / `has_match` / `agreed` drive the banner and New-individual gate:
@@ -354,6 +354,7 @@ curl -X POST "http://localhost:8000/api/v1/match/compare" \
 | `MATCH_MIN_FUSED_SCORE` | `0.03` | Absolute fused gate for `above_threshold` and single-side / agree `match_state` |
 | `MATCH_MARGIN_THRESHOLD` | `0.7` | Rival-margin gate for `likely_match` |
 | `MATCH_PAIR_DISAGREE_MIN_FUSED_SCORE` | `0.05` | Stricter absolute gate when the two sides disagree |
+| `MATCH_EMPTY_CANDIDATES_ON_NO_RELIABLE_MATCH` | `true` | When true, `no_reliable_match` returns empty `candidates` on `/match` and `/match/pair` (including nested `photo_a` / `photo_b` lists) |
 | `CALIBRATOR_DIR` | `.data/models/calibrators/miewid` | Pre-fitted isotonic calibrators |
 | `XFEAT_CACHE_ROOT` | `.data/xfeat_cache` | XFeat feature cache per photo |
 | `ML_INDEX_ON_UPLOAD` | `true` | Compute MiewID embedding + XFeat cache on photo upload |

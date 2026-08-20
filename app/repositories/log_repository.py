@@ -53,6 +53,38 @@ class LogRepository:
         )
         return list(self.db.scalars(stmt).all()), total
 
+    def list_all(
+        self,
+        *,
+        since: datetime | None,
+        until: datetime | None,
+        identified_only: bool,
+        has_coordinates: bool,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[TurtleLog], int]:
+        filters = [TurtleLog.meta_deleted_at.is_(None)]
+        if identified_only:
+            filters.append(TurtleLog.turtle_id.is_not(None))
+        if since is not None:
+            filters.append(TurtleLog.timestamp >= since)
+        if until is not None:
+            filters.append(TurtleLog.timestamp <= until)
+        if has_coordinates:
+            filters.append(TurtleLog.latitude.is_not(None))
+            filters.append(TurtleLog.longitude.is_not(None))
+        total = self.db.scalar(
+            select(func.count()).select_from(TurtleLog).where(*filters)
+        ) or 0
+        stmt = (
+            self._active_log_stmt()
+            .where(*filters)
+            .order_by(TurtleLog.timestamp.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(self.db.scalars(stmt).all()), total
+
     def create(self, log: TurtleLog) -> TurtleLog:
         self.db.add(log)
         self.db.commit()

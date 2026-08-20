@@ -124,9 +124,32 @@ has both `turtle_id` and `body_condition` updates `sea_turtle_profile.current_he
 **Frontend integration notes:**
 
 - Matching: create the pending log **before or after** `POST /match` (no match-session id). Keep `log_id` and PATCH it on confirm with `turtle_id` plus `identification_method` / `match_confidence`.
-- New Individual with no pending log: `POST /logs` **after** `POST /individuals`, with the new `turtle_id`, `identification_method: "new_individual"`, and the form’s First Recorded timestamp.
-- New Individual from matching: do **not** POST a second log. PATCH the pending one (`identification_method: "new_individual"`).
+- New Individual with no pending log: upload **both** identity photos, then `POST /logs` **after** `POST /individuals`, with the new `turtle_id`, `identification_method: "new_individual"`, and the form’s First Recorded timestamp.
+- New Individual from matching: do **not** POST a second log. PATCH the pending one (`identification_method: "new_individual"`) after both identity photos exist.
 - Status payload: only send `total_eggs` on `nesting`, `is_injured` on `stranded`, `suspected_cause` on `deceased`. Sighting/false_crawl must omit those fields.
+
+---
+
+## GET /api/v1/logs
+
+**Summary:** Paginated global encounter list, **newest first**. Powers the Dashboard map without N+1 per-turtle timeline fetches.
+
+**Auth:** none
+
+**Path/query params**
+
+| Name | Type | Required | Notes |
+|------|------|----------|-------|
+| `since` | datetime | no | Inclusive lower bound on `timestamp` |
+| `until` | datetime | no | Inclusive upper bound on `timestamp` |
+| `identified_only` | bool | no | Default `true`. Pending logs (`turtle_id` null) are excluded |
+| `has_coordinates` | bool | no | Default `false`. When `true`, require both `latitude` and `longitude` |
+| `limit` | int | no | Default 50, max 200 |
+| `offset` | int | no | Default 0 |
+
+**Response — success** (`200`, schema `LogListOut`) — same item shape as `GET /individuals/{id}/logs`.
+
+Dashboard: page this with `identified_only=true` and merge items onto listed individuals by `turtle_id`. Date-range pins still filter client-side so changing Last 7/30/90 Days does not refetch.
 
 ---
 
@@ -212,7 +235,7 @@ Example (New Individual submit onto a pending log):
 | Status | Condition | Example body |
 |--------|-----------|--------------|
 | 404 | Unknown log or unknown `turtle_id` | `{"detail": "Log not found"}` / `{"detail": "Individual not found"}` |
-| 422 | Validation / status payload | `{"detail": [...]}` |
+| 422 | Validation / status payload / new individual missing a side | `{"detail": "New individuals require both left and right identity photos"}` |
 
 **Frontend integration notes:** Confirming a candidate is this PATCH, not a match-session API. Send `identification_method` (`photo_match` if the user accepted the pre-highlighted rank-1, `manual` if they picked another card, `new_individual` after creating a profile) and `match_confidence` (the chosen card’s rival-margin `confidence`, 0–1 — not a probability). If a later New Individual step fails, leave the log pending (`turtle_id` still null) and retry that step.
 
@@ -478,14 +501,14 @@ Do not put image bytes in JSON create/patch. Extra New Individual photo slots us
 Several calls, one client transaction — **not** one multipart mega-endpoint.
 
 1. `POST /api/v1/individuals` — name, species, sex, six-digit `profile_code`, optional `first_seen_date` / `current_health_status`.
-2. `PUT /api/v1/individuals/{id}/photos/{side}` — header left/right identity slots (at least the sides the user filled).
+2. `PUT /api/v1/individuals/{id}/photos/{side}` — **both** `left` and `right` identity photos are required before confirming a new individual. One side is not enough.
 3. First encounter:
-   - From matching: `PATCH /api/v1/logs/{pending_log_id}` with `turtle_id`, `identification_method: "new_individual"`, plus form fields.
-   - Cold start: `POST /api/v1/logs` with the new `turtle_id` and `identification_method: "new_individual"`.
+   - From matching: `PATCH /api/v1/logs/{pending_log_id}` with `turtle_id`, `identification_method: "new_individual"`, plus form fields. Returns **422** if either identity photo is missing.
+   - Cold start: `POST /logs` with the new `turtle_id` and `identification_method: "new_individual"` after both identity uploads.
 4. `POST /api/v1/logs/{log_id}/markings` — one per selected diagram region when Scarred/Injured.
 5. `PUT /api/v1/logs/{log_id}/photos/{photo_id}` — extra photo slots; pass `marking_id` when the shot evidences a marking.
 
-Treat the add as successful only after profile, required identity photos, and the first log persist. If a later step fails and a pending log already exists, keep it pending and retry that step — do not create a second unidentified log.
+Treat the add as successful only after the profile, **both** identity photos, and the first log persist. If a later step fails and a pending log already exists, keep it pending and retry that step — do not create a second unidentified log.
 
 ---
 

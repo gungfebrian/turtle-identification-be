@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     match_margin_threshold: float = 0.7
     match_pair_disagree_min_fused_score: float = 0.05
     match_default_limit: int = 3
+    match_empty_candidates_on_no_reliable_match: bool = True
     ml_index_on_upload: bool = True
 
     miewid_model: str = "conservationxlabs/miewid-msv3"

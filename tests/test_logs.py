@@ -103,8 +103,28 @@ def test_patch_confirm_records_identification_method(client):
     assert body["match_confidence"] == 0.8
 
 
+def test_new_individual_confirm_requires_both_identity_photos(client):
+    turtle, _ = create_turtle(client)
+    created = client.post("/api/v1/logs", json=sample_log_payload()).json()
+    patched = client.patch(
+        f"/api/v1/logs/{created['id']}",
+        json={"turtle_id": turtle["id"], "identification_method": "new_individual"},
+    )
+    assert patched.status_code == 422
+    assert "both left and right" in patched.json()["detail"]
+
+
 def test_new_individual_confirm_uses_new_individual_method(client):
     turtle, _ = create_turtle(client)
+    jpeg = make_jpeg_bytes()
+    assert client.put(
+        f"/api/v1/individuals/{turtle['id']}/photos/left",
+        files={"file": ("left.jpg", jpeg, "image/jpeg")},
+    ).status_code == 200
+    assert client.put(
+        f"/api/v1/individuals/{turtle['id']}/photos/right",
+        files={"file": ("right.jpg", jpeg, "image/jpeg")},
+    ).status_code == 200
     created = client.post("/api/v1/logs", json=sample_log_payload()).json()
     patched = client.patch(
         f"/api/v1/logs/{created['id']}",
@@ -155,6 +175,40 @@ def test_timeline_is_newest_first_and_paginated(client):
         params={"limit": 1, "offset": 1},
     )
     assert page_two.json()["items"][0]["place_name"] == "Old beach"
+
+
+def test_global_log_list_excludes_pending_and_filters_coordinates(client):
+    turtle, _ = create_turtle(client)
+    client.post("/api/v1/logs", json=sample_log_payload())
+    mapped = sample_log_payload(
+        turtle_id=turtle["id"],
+        latitude=-8.718,
+        longitude=115.169,
+        place_name="Kuta beach",
+    )
+    unnamed = sample_log_payload(
+        turtle_id=turtle["id"],
+        place_name="Sanur",
+    )
+    client.post("/api/v1/logs", json=mapped)
+    client.post("/api/v1/logs", json=unnamed)
+
+    identified = client.get("/api/v1/logs", params={"identified_only": True, "limit": 50})
+    assert identified.status_code == 200
+    body = identified.json()
+    assert body["total"] == 2
+    assert all(item["turtle_id"] == turtle["id"] for item in body["items"])
+
+    with_coords = client.get(
+        "/api/v1/logs",
+        params={"identified_only": True, "has_coordinates": True},
+    )
+    assert with_coords.status_code == 200
+    assert with_coords.json()["total"] == 1
+    assert with_coords.json()["items"][0]["place_name"] == "Kuta beach"
+
+    pending_included = client.get("/api/v1/logs", params={"identified_only": False})
+    assert pending_included.json()["total"] == 3
 
 
 def test_profile_summary_derives_last_seen_and_measurements(client):

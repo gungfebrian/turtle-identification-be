@@ -64,6 +64,17 @@ def classify_match_state(
     return MatchState.NO_RELIABLE_MATCH
 
 
+def public_candidates(
+    candidates: list[T],
+    match_state: MatchState,
+    *,
+    empty_on_no_reliable: bool,
+) -> list[T]:
+    if empty_on_no_reliable and match_state is MatchState.NO_RELIABLE_MATCH:
+        return []
+    return candidates
+
+
 def classify_paired_match_state(
     *,
     agreed: bool,

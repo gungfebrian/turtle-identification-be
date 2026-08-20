@@ -108,6 +108,115 @@ def test_match_query_uses_miewid_and_lighterglue(tmp_path: Path):
     assert "xfeat_match_count" not in payload
 
 
+def _scored_match_service(tmp_path: Path, **settings_kw) -> tuple[MatchService, Path]:
+    calibrator_dir = tmp_path / "cal"
+    bundle = fit_calibrator_bundle(
+        md_scores=np.array([0.1, 0.9]),
+        md_hits=np.array([0.0, 1.0]),
+        xfeat_scores=np.array([50.0, 200.0]),
+        xfeat_hits=np.array([0.0, 1.0]),
+    )
+    bundle.save(calibrator_dir)
+
+    query_vec = F.normalize(torch.ones(EMBEDDING_DIM), dim=0)
+    hit_emb = query_vec.detach().cpu().numpy().astype(np.float64)
+    miss_emb = F.normalize(torch.arange(EMBEDDING_DIM, dtype=torch.float32), dim=0)
+    miss_emb = miss_emb.detach().cpu().numpy().astype(np.float64)
+
+    hit = _photo("left", embedding=hit_emb)
+    miss = _photo("left", embedding=miss_emb)
+    shared_turtle_id = hit.turtle_id
+    hit_right = GalleryPhoto(
+        photo_id=uuid4(),
+        turtle_id=shared_turtle_id,
+        side="right",
+        storage_key=f"individuals/{shared_turtle_id}/right.webp",
+        embedding=hit_emb,
+        name="Song",
+        species="green",
+    )
+    miss_right = _photo("right", embedding=miss_emb)
+
+    registry = MagicMock()
+    registry.miewid.encode_path.return_value = query_vec
+    registry.xfeat.extract_features.return_value = object()
+    registry.xfeat.match_count_lighterglue.return_value = 180
+
+    settings = Settings(
+        calibrator_dir=str(calibrator_dir),
+        xfeat_cache_root=str(tmp_path / "xfeat"),
+        match_query_flip=False,
+        match_shortlist_fraction=1.0,
+        **settings_kw,
+    )
+    service = MatchService(MagicMock(), settings, registry)
+    service._gallery_repo = MagicMock()
+    service._gallery_repo.list_indexed_photos.return_value = [hit, miss, hit_right, miss_right]
+    service._individual_repo = MagicMock()
+    service._individual_repo.list_by_ids.return_value = []
+    service._log_repo = MagicMock()
+    service._log_repo.latest_for_turtles.return_value = {}
+    query_path = tmp_path / "query.jpg"
+    query_path.write_bytes(b"fake")
+    service._storage.absolute_path = lambda key: query_path
+    service._xfeat_cache = MagicMock()
+    service._xfeat_cache.get_or_extract.return_value = object()
+    return service, query_path
+
+
+def test_match_query_empties_candidates_on_no_reliable_match(tmp_path: Path):
+    service, query_path = _scored_match_service(
+        tmp_path,
+        match_min_fused_score=1.0,
+        match_margin_threshold=1.0,
+    )
+    result = service.match_query_photo(
+        query_path=query_path,
+        query_side=TurtleSide.LEFT,
+        limit=5,
+    )
+    assert result.match_state is MatchState.NO_RELIABLE_MATCH
+    assert result.has_match is False
+    assert result.candidates == []
+    assert result.gallery_size == 2
+
+
+def test_match_query_keeps_candidates_when_empty_flag_off(tmp_path: Path):
+    service, query_path = _scored_match_service(
+        tmp_path,
+        match_min_fused_score=1.0,
+        match_margin_threshold=1.0,
+        match_empty_candidates_on_no_reliable_match=False,
+    )
+    result = service.match_query_photo(
+        query_path=query_path,
+        query_side=TurtleSide.LEFT,
+        limit=5,
+    )
+    assert result.match_state is MatchState.NO_RELIABLE_MATCH
+    assert len(result.candidates) >= 1
+
+
+def test_match_query_pair_empties_all_candidate_lists_on_no_reliable_match(tmp_path: Path):
+    service, query_path = _scored_match_service(
+        tmp_path,
+        match_min_fused_score=1.0,
+        match_margin_threshold=1.0,
+    )
+    out = service.match_query_photo_pair(
+        query_path_a=query_path,
+        query_side_a=TurtleSide.LEFT,
+        query_path_b=query_path,
+        query_side_b=TurtleSide.RIGHT,
+        limit=3,
+    )
+    assert out.match_state is MatchState.NO_RELIABLE_MATCH
+    assert out.has_match is False
+    assert out.candidates == []
+    assert out.photo_a.candidates == []
+    assert out.photo_b.candidates == []
+
+
 def _candidate(
     *,
     turtle_id,
