@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install locked development environment
+        run: uv sync --frozen --group dev
+
+      - name: Validate ML loader and diagnostics
+        run: uv run pytest tests/test_ml_loader.py tests/test_model_diagnostics.py
+
+      - name: Validate ML documentation link
+        run: test -f docs/ml-pipeline.md && grep -q "docs/ml-pipeline.md" README.md
