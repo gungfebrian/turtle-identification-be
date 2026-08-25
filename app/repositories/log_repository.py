@@ -140,6 +140,19 @@ class LogRepository:
         )
         return self.db.scalar(stmt)
 
+    def latest_with_condition(self, turtle_id: UUID) -> TurtleLog | None:
+        stmt = (
+            select(TurtleLog)
+            .where(
+                TurtleLog.turtle_id == turtle_id,
+                TurtleLog.meta_deleted_at.is_(None),
+                TurtleLog.body_condition.is_not(None),
+            )
+            .order_by(TurtleLog.timestamp.desc(), TurtleLog.meta_edited_at.desc())
+            .limit(1)
+        )
+        return self.db.scalar(stmt)
+
     def latest_for_turtles(self, turtle_ids: list[UUID]) -> dict[UUID, TurtleLog]:
         if not turtle_ids:
             return {}
@@ -156,6 +169,41 @@ class LogRepository:
             if log.turtle_id is not None and log.turtle_id not in latest:
                 latest[log.turtle_id] = log
         return latest
+
+    def summaries_for_turtles(
+        self, turtle_ids: list[UUID]
+    ) -> dict[UUID, tuple[TurtleLog | None, TurtleLog | None, int]]:
+        """Load list-screen derived fields with one query instead of 3N queries."""
+        if not turtle_ids:
+            return {}
+        stmt = (
+            select(TurtleLog)
+            .where(
+                TurtleLog.turtle_id.in_(turtle_ids),
+                TurtleLog.meta_deleted_at.is_(None),
+            )
+            .order_by(TurtleLog.turtle_id, TurtleLog.timestamp.desc())
+        )
+        result = {
+            turtle_id: (None, None, 0)
+            for turtle_id in turtle_ids
+        }
+        for log in self.db.scalars(stmt).all():
+            if log.turtle_id is None:
+                continue
+            latest, measured, count = result[log.turtle_id]
+            latest = latest or log
+            if measured is None and any(
+                value is not None
+                for value in (
+                    log.curved_carapace_length,
+                    log.curved_carapace_width,
+                    log.weight,
+                )
+            ):
+                measured = log
+            result[log.turtle_id] = (latest, measured, count + 1)
+        return result
 
     def get_photo(self, photo_id: UUID) -> LogPhoto | None:
         stmt = select(LogPhoto).where(

@@ -1,12 +1,13 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.sea_turtle_profile import SeaTurtleProfile
+from app.models.turtle_log import TurtleLog
 from app.models.turtle_photo import TurtlePhoto
-from app.schemas.enums import TurtleSpecies
+from app.schemas.enums import HealthStatus, TurtleSpecies
 
 
 class IndividualRepository:
@@ -60,24 +61,44 @@ class IndividualRepository:
         self,
         *,
         q: str | None,
-        species: TurtleSpecies | None,
+        species: list[TurtleSpecies] | None,
+        condition: HealthStatus | None,
+        sort: str,
         limit: int,
         offset: int,
     ) -> tuple[list[SeaTurtleProfile], int]:
         filters = [SeaTurtleProfile.meta_deleted_at.is_(None)]
         if q:
-            filters.append(SeaTurtleProfile.name.ilike(f"%{q}%"))
-        if species is not None:
-            filters.append(SeaTurtleProfile.species == species.value)
+            term = f"%{q}%"
+            filters.append(or_(
+                SeaTurtleProfile.name.ilike(term),
+                SeaTurtleProfile.profile_code.ilike(term),
+            ))
+        if species:
+            filters.append(SeaTurtleProfile.species.in_([item.value for item in species]))
+        if condition is not None:
+            filters.append(SeaTurtleProfile.current_health_status == condition.value)
 
         count_stmt = select(func.count()).select_from(SeaTurtleProfile).where(*filters)
         total = self.db.scalar(count_stmt) or 0
 
+        order = SeaTurtleProfile.name.asc()
+        if sort == "last_seen_desc":
+            latest_seen = (
+                select(func.max(TurtleLog.timestamp))
+                .where(
+                    TurtleLog.turtle_id == SeaTurtleProfile.id,
+                    TurtleLog.meta_deleted_at.is_(None),
+                )
+                .correlate(SeaTurtleProfile)
+                .scalar_subquery()
+            )
+            order = latest_seen.desc().nullslast()
         stmt = (
             select(SeaTurtleProfile)
             .options(selectinload(SeaTurtleProfile.photos))
             .where(*filters)
-            .order_by(SeaTurtleProfile.name.asc())
+            .order_by(order, SeaTurtleProfile.id.asc())
             .limit(limit)
             .offset(offset)
         )

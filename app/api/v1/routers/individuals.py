@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_optional_ml_models, get_settings_dep
 from app.core.config import Settings
 from app.core.ml_state import ModelRegistry
-from app.schemas.enums import TurtleSide, TurtleSpecies
+from app.schemas.enums import HealthStatus, TurtleSide, TurtleSpecies
 from app.schemas.individuals import (
     IndividualCreate,
     IndividualListOut,
@@ -42,12 +42,16 @@ def create_individual(
 @router.get("", response_model=IndividualListOut)
 def list_individuals(
     q: str | None = Query(default=None),
-    species: TurtleSpecies | None = Query(default=None),
+    species: list[TurtleSpecies] | None = Query(default=None),
+    condition: HealthStatus | None = Query(default=None),
+    sort: str = Query(default="name", pattern="^(name|last_seen_desc)$"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     service: IndividualService = Depends(get_individual_service),
 ) -> IndividualListOut:
-    items, total = service.list_individuals(q=q, species=species, limit=limit, offset=offset)
+    items, total = service.list_individuals(
+        q=q, species=species, condition=condition, sort=sort, limit=limit, offset=offset
+    )
     return IndividualListOut(items=items, total=total, limit=limit, offset=offset)
 
 

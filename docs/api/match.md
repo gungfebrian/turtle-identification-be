@@ -350,6 +350,8 @@ curl -X POST "http://localhost:8000/api/v1/match/compare" \
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `MATCH_SHORTLIST_FRACTION` | `0.4` | MiewID shortlist size as fraction of gallery |
+| `MATCH_PARALLEL_WORKERS` | `4` | Parallel CPU workers for XFeat/LighterGlue shortlist comparisons; accelerators remain serial |
+| `XFEAT_LIGHTERGLUE_BATCH_SIZE` | `4` | Shape-compatible LighterGlue candidate pairs per accelerator batch; automatically reduces on memory exhaustion |
 | `MATCH_QUERY_FLIP` | `false` | Mirror query image before MiewID/XFeat (research opposite-side protocol uses `true`) |
 | `MATCH_MIN_FUSED_SCORE` | `0.03` | Absolute fused gate for `above_threshold` and single-side / agree `match_state` |
 | `MATCH_MARGIN_THRESHOLD` | `0.7` | Rival-margin gate for `likely_match` |

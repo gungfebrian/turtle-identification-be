@@ -31,6 +31,7 @@ services:
       - "${API_PORT:-8000}:8000"
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-turtle_identification_api}
+      SECRET_KEY: ${SECRET_KEY:-dev-only-change-this-secret-key-before-deploying-32chars}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       ML_DEVICE: ${ML_DEVICE:-cpu}
       ML_MODELS_ENABLED: ${ML_MODELS_ENABLED:-true}
@@ -43,6 +44,8 @@ services:
       CALIBRATOR_DIR: /data/models/calibrators/miewid
       MIEWID_CALIBRATOR_DIR: /data/models/calibrators/miewid
       MATCH_SHORTLIST_FRACTION: ${MATCH_SHORTLIST_FRACTION:-0.4}
+      MATCH_PARALLEL_WORKERS: ${MATCH_PARALLEL_WORKERS:-4}
+      XFEAT_LIGHTERGLUE_BATCH_SIZE: ${XFEAT_LIGHTERGLUE_BATCH_SIZE:-4}
       MATCH_QUERY_FLIP: ${MATCH_QUERY_FLIP:-false}
       MATCH_MIN_FUSED_SCORE: ${MATCH_MIN_FUSED_SCORE:-0.03}
       MATCH_EMPTY_CANDIDATES_ON_NO_RELIABLE_MATCH: ${MATCH_EMPTY_CANDIDATES_ON_NO_RELIABLE_MATCH:-true}

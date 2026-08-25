@@ -105,7 +105,7 @@ class LogService:
         )
         self._require_both_identity_photos(log)
         created = self._repo.create(log)
-        self._sync_profile_health(created)
+        self._sync_profile_health_for_turtle(created.turtle_id)
         return self._to_out(created)
 
     def get(self, log_id: UUID) -> LogOut:
@@ -149,6 +149,7 @@ class LogService:
 
     def update(self, log_id: UUID, payload: LogUpdate) -> LogOut:
         log = self._require_log(log_id)
+        previous_turtle_id = log.turtle_id
         if "turtle_id" in payload.model_fields_set:
             if payload.turtle_id is not None and self._individuals.get_by_id(payload.turtle_id) is None:
                 raise IndividualNotFoundError()
@@ -202,11 +203,15 @@ class LogService:
         )
         self._require_both_identity_photos(log)
         updated = self._repo.update(log)
-        self._sync_profile_health(updated)
+        self._sync_profile_health_for_turtle(previous_turtle_id)
+        self._sync_profile_health_for_turtle(updated.turtle_id)
         return self._to_out(updated)
 
     def delete(self, log_id: UUID) -> None:
-        self._repo.soft_delete(self._require_log(log_id))
+        log = self._require_log(log_id)
+        turtle_id = log.turtle_id
+        self._repo.soft_delete(log)
+        self._sync_profile_health_for_turtle(turtle_id)
 
     def create_marking(self, log_id: UUID, payload: MarkingCreate) -> MarkingOut:
         log = self._require_log(log_id)
@@ -346,13 +351,14 @@ class LogService:
         if "left" not in sides or "right" not in sides:
             raise DomainError("New individuals require both left and right identity photos")
 
-    def _sync_profile_health(self, log: TurtleLog) -> None:
-        if log.turtle_id is None or log.body_condition is None:
+    def _sync_profile_health_for_turtle(self, turtle_id: UUID | None) -> None:
+        if turtle_id is None:
             return
-        profile = self._individuals.get_by_id(log.turtle_id)
+        profile = self._individuals.get_by_id(turtle_id)
         if profile is None:
             return
-        profile.current_health_status = log.body_condition
+        latest = self._repo.latest_with_condition(turtle_id)
+        profile.current_health_status = "unknown" if latest is None else latest.body_condition
         self._individuals.update(profile)
 
     def _to_out(self, log: TurtleLog) -> LogOut:

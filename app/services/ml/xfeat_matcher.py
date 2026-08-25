@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -135,6 +136,30 @@ class XFeatMatcher:
             scores=out["scores"].detach().cpu(),
         )
 
+    def extract_features_paths(
+        self, paths: Sequence[Path], *, flip: bool = False
+    ) -> list[XFeatImageFeatures]:
+        images = [
+            load_xfeat_image(
+                path,
+                flip=flip,
+                device=self.device,
+                max_size=self.max_size,
+                square_size=self.square_size,
+            )
+            for path in paths
+        ]
+        with torch.inference_mode():
+            outputs = self.model.detectAndCompute(torch.cat(images), top_k=self.top_k)
+        return [
+            XFeatImageFeatures(
+                keypoints=out["keypoints"].detach().cpu(),
+                descriptors=out["descriptors"].detach().cpu(),
+                scores=out["scores"].detach().cpu(),
+            )
+            for out in outputs
+        ]
+
     def match_count(self, left: XFeatImageFeatures, right: XFeatImageFeatures) -> int:
         if left.descriptors.numel() == 0 or right.descriptors.numel() == 0:
             return 0
@@ -156,7 +181,21 @@ class XFeatMatcher:
             self._lighterglue = glue
         return self._lighterglue
 
+    def prepare_lighterglue(self) -> None:
+        """Initialize the matcher before concurrent CPU inference."""
+        self._get_lighterglue()
+
     def _topk_features(self, feat: XFeatImageFeatures) -> XFeatImageFeatures:
+        # Older cache entries may retain a leading singleton batch dimension.
+        keypoints = feat.keypoints.reshape(-1, 2)
+        descriptors = feat.descriptors.reshape(-1, feat.descriptors.shape[-1])
+        scores = feat.scores.reshape(-1)
+        count = min(len(keypoints), len(descriptors), len(scores))
+        feat = XFeatImageFeatures(
+            keypoints=keypoints[:count],
+            descriptors=descriptors[:count],
+            scores=scores[:count],
+        )
         k = self.lighterglue_top_k
         if k <= 0 or feat.scores.numel() <= k:
             return feat
@@ -222,6 +261,71 @@ class XFeatMatcher:
     ) -> int:
         """XFeat descriptors matched with LighterGlue (learned matcher, not MNN)."""
         return int(self.match_lighterglue(left, right, min_conf=min_conf).left_xy.shape[0])
+
+    def match_counts_lighterglue(
+        self,
+        left: XFeatImageFeatures,
+        rights: Sequence[XFeatImageFeatures],
+        *,
+        batch_size: int,
+        min_conf: float = 0.1,
+    ) -> list[int]:
+        """Match one query against many candidates in exact, shape-compatible batches."""
+        if not rights:
+            return []
+        left = self._topk_features(left)
+        counts = [0] * len(rights)
+        if left.descriptors.numel() == 0:
+            return counts
+
+        grouped: dict[int, list[tuple[int, XFeatImageFeatures]]] = defaultdict(list)
+        for index, right in enumerate(rights):
+            right = self._topk_features(right)
+            if right.descriptors.numel() != 0:
+                grouped[len(right.descriptors)].append((index, right))
+
+        for items in grouped.values():
+            for start in range(0, len(items), batch_size):
+                chunk = items[start : start + batch_size]
+                self._match_count_batch_with_fallback(left, chunk, counts, min_conf=min_conf)
+        return counts
+
+    def _match_count_batch_with_fallback(
+        self,
+        left: XFeatImageFeatures,
+        chunk: list[tuple[int, XFeatImageFeatures]],
+        counts: list[int],
+        *,
+        min_conf: float,
+    ) -> None:
+        try:
+            glue = self._get_lighterglue()
+            batch = len(chunk)
+            image_size = self._image_size_wh().expand(batch, -1)
+            data = {
+                "keypoints0": left.keypoints.to(self.device)[None].repeat(batch, 1, 1),
+                "descriptors0": left.descriptors.to(self.device)[None].repeat(batch, 1, 1),
+                "keypoints1": torch.stack([item.keypoints for _, item in chunk]).to(self.device),
+                "descriptors1": torch.stack([item.descriptors for _, item in chunk]).to(self.device),
+                "image_size0": image_size,
+                "image_size1": image_size,
+            }
+            with torch.inference_mode():
+                out = glue(data, min_conf=min_conf)
+            for (index, _), matches in zip(chunk, out["matches"], strict=True):
+                counts[index] = 0 if matches is None else int(matches.shape[0])
+        except RuntimeError as exc:
+            message = str(exc).lower()
+            recoverable = any(word in message for word in ("memory", "allocate", "oom")) or (
+                "size of tensor" in message and "must match" in message
+            )
+            if len(chunk) == 1 or not recoverable:
+                raise
+            if self.device.type == "mps":
+                torch.mps.empty_cache()
+            middle = len(chunk) // 2
+            self._match_count_batch_with_fallback(left, chunk[:middle], counts, min_conf=min_conf)
+            self._match_count_batch_with_fallback(left, chunk[middle:], counts, min_conf=min_conf)
 
     def compute_shortlist_similarity(
         self,

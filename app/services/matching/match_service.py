@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +26,9 @@ from app.schemas.match import (
     MatchCandidateOut,
     MatchQueryOut,
     MatchResultOut,
+    OverlayAnnotationsOut,
+    OverlayAnnotationOut,
+    OverlayPointOut,
     PairedCandidateOut,
     SideEvidenceOut,
 )
@@ -42,7 +46,7 @@ from app.services.matching.fusion import (
 )
 from app.services.ml.calibration import CalibratorBundle, calibrate_scores
 from app.services.ml.xfeat_cache import XFeatCache
-from app.services.ml.xfeat_matcher import load_xfeat_image
+from app.services.ml.xfeat_matcher import XFeatImageFeatures, load_xfeat_image
 from app.services.ml.xfeat_viz import canvas_png_bytes, draw_xfeat_threads
 from app.services.photo_storage import PhotoStorage
 
@@ -91,6 +95,9 @@ class MatchService:
         query_side: TurtleSide,
         limit: int,
         empty_on_no_reliable: bool | None = None,
+        _gallery: list[GalleryPhoto] | None = None,
+        _query_embedding: np.ndarray | None = None,
+        _query_features: XFeatImageFeatures | None = None,
     ) -> MatchResultOut:
         if self._calibrators is None:
             raise CalibratorNotConfiguredError(
@@ -98,7 +105,7 @@ class MatchService:
                 "run scripts/fit_miewid_calibrators.py"
             )
 
-        gallery = self._gallery_repo.list_indexed_photos()
+        gallery = _gallery if _gallery is not None else self._gallery_repo.list_indexed_photos()
         if not gallery:
             raise EmptyGalleryError()
 
@@ -107,9 +114,11 @@ class MatchService:
             raise EmptyGalleryError()
 
         flip = self._settings.match_query_flip
-        query_embedding = (
-            self._registry.miewid.encode_path(query_path, flip=flip).detach().cpu().numpy()
-        )
+        query_embedding = _query_embedding
+        if query_embedding is None:
+            query_embedding = (
+                self._registry.miewid.encode_path(query_path, flip=flip).detach().cpu().numpy()
+            )
 
         gallery_matrix = np.stack([photo.embedding for photo in gallery], axis=0)
         global_scores = gallery_matrix @ query_embedding.astype(np.float64)
@@ -121,15 +130,53 @@ class MatchService:
         global_row = global_scores.reshape(1, -1)
         local_row = np.full((1, n_gallery), -np.inf, dtype=np.float64)
 
-        query_features = self._registry.xfeat.extract_features(query_path, flip=flip)
+        query_features = _query_features or self._registry.xfeat.extract_features(query_path, flip=flip)
         short_indices, _ = shortlist_order(global_row[0], shortlist_n)
+        shortlist: list[tuple[int, GalleryPhoto, Path]] = []
         for idx in short_indices:
             photo = gallery[int(idx)]
             image_path = self._storage.absolute_path(photo.storage_key)
+            shortlist.append((int(idx), photo, image_path))
+
+        def local_score(item: tuple[int, GalleryPhoto, Path]) -> tuple[int, float]:
+            idx, photo, image_path = item
             db_features = self._xfeat_cache.get_or_extract(photo.photo_id, image_path, flip=False)
-            local_row[0, int(idx)] = float(
-                self._registry.xfeat.match_count_lighterglue(query_features, db_features)
+            score = self._registry.xfeat.match_count_lighterglue(query_features, db_features)
+            return idx, float(score)
+
+        # CPU inference releases the GIL, so independent shortlist comparisons can
+        # run concurrently. Accelerators already schedule kernels asynchronously;
+        # sharing their model across Python threads adds overhead and memory pressure.
+        workers = min(self._settings.match_parallel_workers, len(shortlist))
+        device_type = self._registry.xfeat.device.type
+        if device_type == "cpu" and workers > 1:
+            self._registry.xfeat.prepare_lighterglue()
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                scores = executor.map(local_score, shortlist)
+                for idx, score in scores:
+                    local_row[0, idx] = score
+        elif device_type in {"mps", "cuda"}:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                cached = list(executor.map(lambda item: self._xfeat_cache.load(item[1].photo_id), shortlist))
+            features = []
+            for item, value in zip(shortlist, cached, strict=True):
+                _, photo, image_path = item
+                features.append(
+                    value
+                    if value is not None
+                    else self._xfeat_cache.get_or_extract(photo.photo_id, image_path, flip=False)
+                )
+            scores = self._registry.xfeat.match_counts_lighterglue(
+                query_features,
+                features,
+                batch_size=self._settings.xfeat_lighterglue_batch_size,
             )
+            for (idx, _, _), score in zip(shortlist, scores, strict=True):
+                local_row[0, idx] = float(score)
+        else:
+            for item in shortlist:
+                idx, score = local_score(item)
+                local_row[0, idx] = score
 
         cal_global = calibrate_scores(self._calibrators.md, global_row)
         cal_local = calibrate_scores(self._calibrators.xfeat, local_row)
@@ -309,17 +356,27 @@ class MatchService:
         query_side_b: TurtleSide,
         limit: int,
     ) -> DualMatchResultOut:
+        gallery = self._gallery_repo.list_indexed_photos()
+        flip = self._settings.match_query_flip
+        embeddings = self._registry.miewid.encode_paths([query_path_a, query_path_b], flip=flip)
+        features = self._registry.xfeat.extract_features_paths([query_path_a, query_path_b], flip=flip)
         photo_a = self.match_query_photo(
             query_path=query_path_a,
             query_side=query_side_a,
             limit=max(limit, 10_000),
             empty_on_no_reliable=False,
+            _gallery=gallery,
+            _query_embedding=embeddings[0].detach().cpu().numpy(),
+            _query_features=features[0],
         )
         photo_b = self.match_query_photo(
             query_path=query_path_b,
             query_side=query_side_b,
             limit=max(limit, 10_000),
             empty_on_no_reliable=False,
+            _gallery=gallery,
+            _query_embedding=embeddings[1].detach().cpu().numpy(),
+            _query_features=features[1],
         )
         combined = self.combine_dual_matches(
             photo_a,
@@ -448,6 +505,63 @@ class MatchService:
             max_threads=max_threads,
         )
         return canvas_png_bytes(canvas)
+
+    def overlay_annotations_query_candidate(
+        self,
+        *,
+        query_path: Path,
+        query_side: TurtleSide,
+        candidate_individual_id: UUID,
+        candidate_side: TurtleSide,
+        max_threads: int = 80,
+    ) -> OverlayAnnotationsOut:
+        """Return normalized XFeat/LighterGlue matches for interactive clients."""
+        candidate_photo = self._gallery_repo.get_indexed_photo(
+            candidate_individual_id, candidate_side.value
+        )
+        if candidate_photo is None:
+            raise PhotoNotFoundError()
+
+        flip = self._settings.match_query_flip
+        query_features = self._registry.xfeat.extract_features(query_path, flip=flip)
+        candidate_path = self._storage.absolute_path(candidate_photo.storage_key)
+        candidate_features = self._xfeat_cache.get_or_extract(
+            candidate_photo.photo_id, candidate_path, flip=False
+        )
+        pairs = self._registry.xfeat.match_lighterglue(query_features, candidate_features)
+
+        # XFeat coordinates are emitted in the resized matcher image. The
+        # current pipeline uses a square input, so this is also the dimension
+        # used by LighterGlue's image_size tensor.
+        feature_size = float(
+            self._registry.xfeat.square_size or self._registry.xfeat.max_size or 512
+        )
+        order = np.argsort(-pairs.scores)[: min(max_threads, len(pairs.scores))]
+        annotations: list[OverlayAnnotationOut] = []
+        for number, index in enumerate(order, start=1):
+            left_x, left_y = pairs.left_xy[index]
+            right_x, right_y = pairs.right_xy[index]
+            annotations.append(
+                OverlayAnnotationOut(
+                    feature_id=f"xfeat-{number}",
+                    label="xfeat_lighterglue_match",
+                    score=float(pairs.scores[index]),
+                    query=OverlayPointOut(
+                        x=float(np.clip(left_x / feature_size, 0.0, 1.0)),
+                        y=float(np.clip(left_y / feature_size, 0.0, 1.0)),
+                    ),
+                    candidate=OverlayPointOut(
+                        x=float(np.clip(right_x / feature_size, 0.0, 1.0)),
+                        y=float(np.clip(right_y / feature_size, 0.0, 1.0)),
+                    ),
+                )
+            )
+        return OverlayAnnotationsOut(
+            side=query_side,
+            candidate_individual_id=candidate_individual_id,
+            candidate_side=candidate_side,
+            annotations=annotations,
+        )
 
     def _xfeat_preview(self, path: Path, *, flip: bool) -> Image.Image:
         xfeat = self._registry.xfeat

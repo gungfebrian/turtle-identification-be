@@ -649,6 +649,76 @@ LighterGlue on the MiewID shortlist only. Leave-one-query-out calibrator fit is
 Hawksbill n=20 smoke with **both** MNN and LG on the same shortlist was **9.2 s/query**
 (not the production path).
 
+### Optimized Reunion Green verification (21 Aug 2026)
+
+Full same-side held-out run, seed 0, 50 identities, 100 queries, same-side gallery
+size 50, shortlist N=20, and `lg_top_k=800`:
+
+```bash
+uv run python scripts/eval_miewid_xfeat.py \
+  --datasets ReunionGreen \
+  --data-dir /Users/abui/@code/sides-matching/data \
+  --only-cal-shortlist --lighterglue --shortlist-fraction 0.4
+```
+
+- Index: **11.7 s** for 100 photos.
+- Query scoring: **1027.3 s total, 10.27 s/query**.
+- Previous full-run measurement: **30.8 s/query**; the new measurement is
+  approximately **3.0× faster** on the same MPS Mac.
+- MiewID: **94% @1 / 98% @3 / 99% @5**.
+- MiewID+LighterGlue: **94% @1 / 97% @3 / 99% @5**.
+- Dual fallback: **94% @1** across 50 left/right pairs; agreement rate **88%**.
+- Guarded merged list: **94% @1 / 100% @3 / 100% @5**.
+
+The 98%→97% top-3 difference is **not** a before/after optimization regression.
+It compares MiewID-only ranking with MiewID+LighterGlue fusion inside the same
+optimized benchmark. Serial and optimized execution produced identical match
+responses; the execution changes preserve scores, rankings, and match states.
+
+The installed Kornia LightGlue path fails for MPS batches greater than one in
+rotary positional encoding. Production therefore uses
+`XFEAT_LIGHTERGLUE_BATCH_SIZE=1`; the implementation retains shape-compatible
+batching with automatic split fallback for runtimes where batched LightGlue works.
+
+#### Optimization implementation
+
+The matching algorithm is unchanged: MiewID still selects 40% of the same-side
+gallery, XFeat+LighterGlue still scores the top 800 keypoints for every shortlisted
+photo, and the same calibrators, fusion weights, thresholds, and ranking rules are
+used. The optimization changes only how that work is scheduled and reused:
+
+1. **Concurrent cache reads.** Shortlisted XFeat feature files are deserialized with
+   a bounded thread pool (`MATCH_PARALLEL_WORKERS`, default 4). Missing cache entries
+   are extracted and saved before matching. This overlaps disk and pickle work
+   without running concurrent MPS model inference.
+2. **CPU candidate parallelism.** On CPU, independent query/candidate LighterGlue
+   comparisons run through the same bounded worker pool. The LighterGlue model is
+   initialized before workers start to avoid lazy-initialization races.
+3. **Shape-compatible LighterGlue batches.** Candidates are grouped by descriptor
+   count and processed in chunks controlled by `XFEAT_LIGHTERGLUE_BATCH_SIZE`
+   (default 4). Empty candidates return zero without inference. Grouping avoids
+   padding, so keypoints and match counts are not changed.
+4. **Safe batch fallback.** If an accelerator batch fails from memory exhaustion or
+   the installed Kornia batch-shape bug, the chunk is split recursively until it
+   succeeds or reaches a single pair. MPS currently uses batch size 1 to avoid the
+   failed-attempt overhead; CUDA or a corrected Kornia runtime can use larger batches.
+5. **Batched pair-query encoding.** `/match/pair` stacks both query images for one
+   MiewID forward and one XFeat feature-extraction forward instead of encoding each
+   query separately.
+6. **Shared pair search state.** `/match/pair` reads the indexed gallery once and
+   reuses it for the left and right searches. Each side still filters its own
+   same-side gallery and produces the same independent result before the existing
+   dual-result merge.
+7. **Legacy cache normalization.** Loaded XFeat tensors are flattened to the current
+   unbatched shape and clipped to their common valid feature count before top-k
+   selection. This keeps older cache entries compatible without changing valid
+   current entries.
+
+Public match response schemas did not change. Unit tests cover batching order,
+empty and variable-length features, and existing pair-result behavior. A live
+serial/optimized comparison returned byte-for-byte identical JSON. The full test
+suite passed (**128 tests**) before the benchmark and server restart.
+
 ### Per shortlist pair (isolated)
 
 
@@ -813,4 +883,3 @@ Still open:
 - EmergentMind. (2026). MegaDescriptor: Wildlife re-ID foundation. [https://www.emergentmind.com/topics/megadescriptor](https://www.emergentmind.com/topics/megadescriptor)
 - Otarashvili, L., Subramanian, T., Holmberg, J., Levenson, J. J., & Stewart, C. V. (2024). Multispecies animal re-ID using a large community-curated dataset. [https://arxiv.org/abs/2412.05602](https://arxiv.org/abs/2412.05602)
 - Yesharim, M., Perl, R. G. B., Roll, U., Gafny, S., Geffen, E., & Ram, Y. (2026). Near-perfect photo-ID of the Hula painted frog with zero-shot deep local-feature matching. *Ecological Informatics*, *98*, 103942. [https://www.sciencedirect.com/science/article/pii/S1574954126003493](https://www.sciencedirect.com/science/article/pii/S1574954126003493) (doi:[10.1016/j.ecoinf.2026.103942](https://doi.org/10.1016/j.ecoinf.2026.103942))
-

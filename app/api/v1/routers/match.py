@@ -1,20 +1,62 @@
+from io import BytesIO
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import numpy as np
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import Response
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_ml_models, get_settings_dep
 from app.core.config import Settings
+from app.core.exceptions import InvalidImageError
 from app.core.ml_state import ModelRegistry
 from app.schemas.enums import TurtleSide
-from app.schemas.match import CompareMatchIn, CompareMatchOut, DualMatchResultOut, MatchResultOut
+from app.schemas.match import (
+    CompareMatchIn,
+    CompareMatchOut,
+    DualMatchResultOut,
+    MatchResultOut,
+    OverlayAnnotationsOut,
+)
 from app.services.matching.match_service import MatchService
 from app.services.photo_storage import PhotoStorage
 
 router = APIRouter(prefix="/match", tags=["match"])
+
+_OVERLAY_MAX_DIMENSION = 2048
+_OVERLAY_SQUARE_TOLERANCE = 0.05
+
+
+def _validate_overlay_jpeg(data: bytes, content_type: str | None) -> None:
+    """Validate the actual upload, not only the multipart MIME declaration."""
+    if content_type != "image/jpeg":
+        raise InvalidImageError("Overlay input must be a JPEG image")
+    if not data:
+        raise InvalidImageError("Overlay input is empty")
+
+    try:
+        with Image.open(BytesIO(data)) as image:
+            image.verify()
+        with Image.open(BytesIO(data)) as image:
+            if image.format != "JPEG":
+                raise InvalidImageError("Overlay input must be a JPEG image")
+            oriented = ImageOps.exif_transpose(image)
+            width, height = oriented.size
+    except (
+        UnidentifiedImageError,
+        OSError,
+        SyntaxError,
+        ValueError,
+        Image.DecompressionBombError,
+    ) as exc:
+        raise InvalidImageError("Overlay input is not a readable JPEG image") from exc
+
+    if width < 1 or height < 1 or max(width, height) > _OVERLAY_MAX_DIMENSION:
+        raise InvalidImageError("Overlay image dimensions must not exceed 2048 pixels")
+    if abs(width - height) / max(width, height) > _OVERLAY_SQUARE_TOLERANCE:
+        raise InvalidImageError("Overlay image must be square")
 
 
 def get_match_service(
@@ -106,7 +148,7 @@ async def match_overlay(
     side: TurtleSide = Query(..., description="Side of the query photo (left or right)"),
     candidate_individual_id: UUID = Query(...),
     candidate_side: TurtleSide = Query(...),
-    max_threads: int = Query(default=80, ge=1, le=400),
+    max_threads: int = Query(..., ge=1, le=256),
     file: UploadFile = File(...),
     settings: Settings = Depends(get_settings_dep),
     service: MatchService = Depends(get_match_service),
@@ -114,8 +156,13 @@ async def match_overlay(
     """PNG: query (left) and gallery (right) with XFeat LighterGlue match threads."""
     storage = PhotoStorage(settings)
     data = await file.read()
-    ext = storage.validate_upload(file.content_type, len(data))
-    temp_key = f"queries/overlay{ext}"
+    if len(data) > settings.max_image_bytes:
+        # Keep the established upload-size error and status for consistency with
+        # the other matching endpoints.
+        storage.validate_upload(file.content_type, len(data))
+    _validate_overlay_jpeg(data, file.content_type)
+    ext = ".jpg"
+    temp_key = f"queries/overlay-{uuid4()}{ext}"
     storage.save(temp_key, data)
     query_path = storage.absolute_path(temp_key)
     try:
@@ -129,3 +176,34 @@ async def match_overlay(
     finally:
         storage.delete(temp_key)
     return Response(content=png, media_type="image/png")
+
+
+@router.post("/overlay/annotations", response_model=OverlayAnnotationsOut)
+async def match_overlay_annotations(
+    side: TurtleSide = Query(..., description="Side of the query photo (left or right)"),
+    candidate_individual_id: UUID = Query(...),
+    candidate_side: TurtleSide = Query(...),
+    max_threads: int = Query(..., ge=1, le=256),
+    file: UploadFile = File(...),
+    settings: Settings = Depends(get_settings_dep),
+    service: MatchService = Depends(get_match_service),
+) -> OverlayAnnotationsOut:
+    """JSON keypoint annotations for an interactive overlay viewer."""
+    storage = PhotoStorage(settings)
+    data = await file.read()
+    if len(data) > settings.max_image_bytes:
+        storage.validate_upload(file.content_type, len(data))
+    _validate_overlay_jpeg(data, file.content_type)
+    temp_key = f"queries/overlay-annotations-{uuid4()}.jpg"
+    storage.save(temp_key, data)
+    query_path = storage.absolute_path(temp_key)
+    try:
+        return service.overlay_annotations_query_candidate(
+            query_path=query_path,
+            query_side=side,
+            candidate_individual_id=candidate_individual_id,
+            candidate_side=candidate_side,
+            max_threads=max_threads,
+        )
+    finally:
+        storage.delete(temp_key)

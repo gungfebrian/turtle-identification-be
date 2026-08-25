@@ -103,6 +103,34 @@ def test_match_count_lighterglue_counts_glue_matches():
     assert torch.equal(payload["image_size0"], torch.tensor([[512, 512]]))
 
 
+def test_match_counts_lighterglue_batches_equal_shapes_and_preserves_order():
+    matcher = _matcher_without_model()
+    glue = MagicMock()
+    glue.side_effect = [
+        {"matches": [torch.tensor([[0, 0]]), torch.tensor([[0, 0], [1, 1]])]},
+        {"matches": [torch.tensor([[0, 0], [1, 1], [2, 2]])]},
+    ]
+    matcher._lighterglue = glue
+    left = _fake_features("a")
+    rights = [_fake_features("b"), _fake_features("c"), _fake_features("a")]
+
+    assert matcher.match_counts_lighterglue(left, rights, batch_size=2) == [1, 2, 3]
+    assert glue.call_count == 2
+    assert glue.call_args_list[0].args[0]["keypoints0"].shape[0] == 2
+
+
+def test_match_counts_lighterglue_handles_empty_and_variable_lengths():
+    matcher = _matcher_without_model()
+    glue = MagicMock(return_value={"matches": [torch.tensor([[0, 0]])]})
+    matcher._lighterglue = glue
+    left = _fake_features("a")
+    empty = XFeatImageFeatures(torch.zeros(0, 2), torch.zeros(0, 64), torch.zeros(0))
+    short = XFeatImageFeatures(torch.zeros(2, 2), torch.ones(2, 64), torch.ones(2))
+
+    assert matcher.match_counts_lighterglue(left, [empty, short], batch_size=4) == [0, 1]
+    assert glue.call_count == 1
+
+
 def test_match_count_lighterglue_keeps_highest_scoring_keypoints():
     matcher = _matcher_without_model()
     matcher.lighterglue_top_k = 2

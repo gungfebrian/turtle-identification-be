@@ -65,3 +65,8 @@ class MiewIdEmbedder:
         pil_im = open_rgb_cropped(path, flip=flip, bbox=bbox)
         tensor = self.transform(pil_im).unsqueeze(0).to(self.device)
         return self.encode(tensor)[0]
+
+    def encode_paths(self, paths: list[Path], *, flip: bool = False) -> list[torch.Tensor]:
+        tensors = [self.transform(open_rgb_cropped(path, flip=flip)) for path in paths]
+        encoded = self.encode(torch.stack(tensors).to(self.device))
+        return list(encoded)

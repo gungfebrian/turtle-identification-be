@@ -35,6 +35,17 @@ One command (Postgres if needed, migrations, then uvicorn):
 
 `./scripts/run.sh --help` lists flags (`--no-ml`, `--skip-db`, `--with-ui`, `--port`).
 
+To start the API and expose it through a temporary public Cloudflare URL:
+
+```bash
+brew install cloudflared # first time only
+./scripts/serve-tunnel.sh
+```
+
+The script accepts the same options as `run.sh`, for example
+`./scripts/serve-tunnel.sh --no-ml --port 8080`. Press Ctrl-C to stop both the
+tunnel and API. Quick Tunnel URLs are temporary and change on each run.
+
 Or start uvicorn yourself after Postgres is up:
 
 ```bash

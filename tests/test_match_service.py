@@ -58,6 +58,7 @@ def test_match_query_uses_miewid_and_lighterglue(tmp_path: Path):
     miss = _photo("left", embedding=miss_emb)
 
     registry = MagicMock()
+    registry.xfeat.device = torch.device("cpu")
     registry.miewid.encode_path.return_value = query_vec
     registry.xfeat.extract_features.return_value = object()
     registry.xfeat.match_count_lighterglue.return_value = 180
@@ -138,8 +139,11 @@ def _scored_match_service(tmp_path: Path, **settings_kw) -> tuple[MatchService, 
     miss_right = _photo("right", embedding=miss_emb)
 
     registry = MagicMock()
+    registry.xfeat.device = torch.device("cpu")
     registry.miewid.encode_path.return_value = query_vec
+    registry.miewid.encode_paths.return_value = [query_vec, query_vec]
     registry.xfeat.extract_features.return_value = object()
+    registry.xfeat.extract_features_paths.return_value = [object(), object()]
     registry.xfeat.match_count_lighterglue.return_value = 180
 
     settings = Settings(

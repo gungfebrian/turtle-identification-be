@@ -107,7 +107,7 @@ API origin.
 
 ## GET /api/v1/individuals
 
-**Summary:** List individuals with optional name search and species filter.
+**Summary:** List individuals with optional search, species/condition filters, and sort.
 
 **Auth:** none
 
@@ -115,8 +115,10 @@ API origin.
 
 | Name | Type | Required | Notes |
 |------|------|----------|-------|
-| `q` | string | no | Case-insensitive substring match on `name` only. Does **not** search `profile_code` or last-seen place. |
-| `species` | string | no | One of `TurtleSpecies` values |
+| `q` | string | no | Case-insensitive substring match on `name` or `profile_code`. |
+| `species` | string | no | One or more repeated `TurtleSpecies` values |
+| `condition` | string | no | Profile snapshot: `unknown`, `healthy`, `scarred`, `injured` |
+| `sort` | string | no | `name` (default) or `last_seen_desc` |
 | `limit` | int | no | Default 50, max 200 |
 | `offset` | int | no | Default 0 |
 

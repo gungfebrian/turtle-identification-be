@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -12,6 +12,12 @@ class Settings(BaseSettings):
 
     database_url: str = (
         "postgresql+psycopg://postgres:postgres@localhost:5432/turtle_identification_api"
+    )
+    # Used by authentication/token signing integrations. Keep this in the runtime
+    # environment; the development fallback must never be used in production.
+    secret_key: str = Field(
+        default="dev-only-change-this-secret-key-before-deploying-32chars",
+        min_length=32,
     )
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
 
@@ -22,6 +28,7 @@ class Settings(BaseSettings):
     xfeat_square_size: int = 512
     xfeat_min_cossim: float = 0.82
     xfeat_lighterglue_top_k: int = 800
+    xfeat_lighterglue_batch_size: int = Field(default=4, ge=1)
 
     media_root: str = ".data/media"
     max_image_bytes: int = 10 * 1024 * 1024
@@ -32,6 +39,7 @@ class Settings(BaseSettings):
     calibrator_dir: str = ".data/models/calibrators/miewid"
 
     match_shortlist_fraction: float = 0.4
+    match_parallel_workers: int = Field(default=4, ge=1)
     match_query_flip: bool = False
     match_min_fused_score: float = 0.03
     match_margin_threshold: float = 0.7

@@ -7,7 +7,15 @@ from app.core.exceptions import CalibratorNotConfiguredError, EmptyGalleryError
 from app.main import app
 from app.schemas.enums import HealthStatus, MatchState, TurtleSide
 from app.schemas.individuals import PhotoRefOut
-from app.schemas.match import DualMatchResultOut, MatchCandidateOut, MatchQueryOut, MatchResultOut, PairedCandidateOut, SideEvidenceOut
+from app.schemas.match import (
+    DualMatchResultOut,
+    MatchCandidateOut,
+    MatchQueryOut,
+    MatchResultOut,
+    OverlayAnnotationsOut,
+    PairedCandidateOut,
+    SideEvidenceOut,
+)
 from tests.conftest import make_jpeg_bytes
 
 
@@ -216,3 +224,33 @@ def test_match_pair_returns_merged_candidates_with_relative_photo_urls(client):
     assert left_url.startswith("/api/v1/individuals/")
     assert left_url.endswith("/photos/left")
     service.match_query_photo_pair.assert_called_once()
+
+
+def test_overlay_annotations_returns_normalized_json(client):
+    candidate_id = uuid4()
+    service = MagicMock()
+    service.overlay_annotations_query_candidate.return_value = OverlayAnnotationsOut(
+        side=TurtleSide.LEFT,
+        candidate_individual_id=candidate_id,
+        candidate_side=TurtleSide.LEFT,
+        annotations=[],
+    )
+    app.dependency_overrides[get_match_service] = lambda: service
+    try:
+        response = client.post(
+            "/api/v1/match/overlay/annotations",
+            params={
+                "side": "left",
+                "candidate_individual_id": str(candidate_id),
+                "candidate_side": "left",
+                "max_threads": 80,
+            },
+            files={"file": ("query.jpg", make_jpeg_bytes(), "image/jpeg")},
+        )
+    finally:
+        app.dependency_overrides.pop(get_match_service, None)
+
+    assert response.status_code == 200
+    assert response.json()["version"] == 1
+    assert response.json()["annotations"] == []
+    service.overlay_annotations_query_candidate.assert_called_once()

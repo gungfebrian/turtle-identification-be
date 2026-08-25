@@ -84,6 +84,27 @@ class CompareMatchOut(BaseModel):
     local_calibrated: float
 
 
+class OverlayPointOut(BaseModel):
+    x: float
+    y: float
+
+
+class OverlayAnnotationOut(BaseModel):
+    feature_id: str
+    label: str
+    score: float
+    query: OverlayPointOut
+    candidate: OverlayPointOut
+
+
+class OverlayAnnotationsOut(BaseModel):
+    version: int = 1
+    side: TurtleSide
+    candidate_individual_id: UUID
+    candidate_side: TurtleSide
+    annotations: list[OverlayAnnotationOut]
+
+
 class DualMatchResultOut(BaseModel):
     method: str = "cal_shortlist_pair"
     photo_a: MatchResultOut

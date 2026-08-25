@@ -13,6 +13,7 @@ from app.core.exceptions import (
 )
 from app.core.ml_state import ModelRegistry
 from app.models.sea_turtle_profile import SeaTurtleProfile
+from app.models.turtle_log import TurtleLog
 from app.repositories.individual_repository import IndividualRepository
 from app.repositories.log_repository import LogRepository
 from app.schemas.enums import HealthStatus, TurtleSide, TurtleSpecies
@@ -75,17 +76,28 @@ class IndividualService:
         self,
         *,
         q: str | None,
-        species: TurtleSpecies | None,
+        species: list[TurtleSpecies] | None,
+        condition: HealthStatus | None,
+        sort: str,
         limit: int,
         offset: int,
     ) -> tuple[list[IndividualOut], int]:
         profiles, total = self._repo.list_individuals(
             q=q,
             species=species,
+            condition=condition,
+            sort=sort,
             limit=limit,
             offset=offset,
         )
-        return [self._to_out(p) for p in profiles], total
+        summaries = self._logs.summaries_for_turtles([profile.id for profile in profiles])
+        return [self._to_out(p, summaries.get(p.id)) for p in profiles], total
+
+    def list_by_ids(self, individual_ids: list[UUID]) -> list[IndividualOut]:
+        profiles = self._repo.list_by_ids(individual_ids)
+        summaries = self._logs.summaries_for_turtles([profile.id for profile in profiles])
+        by_id = {profile.id: self._to_out(profile, summaries.get(profile.id)) for profile in profiles}
+        return [by_id[item] for item in individual_ids if item in by_id]
 
     def update(self, individual_id: UUID, payload: IndividualUpdate) -> IndividualOut:
         profile = self._require_profile(individual_id)
@@ -166,7 +178,11 @@ class IndividualService:
             raise IndividualNotFoundError()
         return profile
 
-    def _to_out(self, profile: SeaTurtleProfile) -> IndividualOut:
+    def _to_out(
+        self,
+        profile: SeaTurtleProfile,
+        summary: tuple[TurtleLog | None, TurtleLog | None, int] | None = None,
+    ) -> IndividualOut:
         photos: dict[str, PhotoRefOut | None] = {"left": None, "right": None}
         for photo in profile.photos:
             if photo.meta_deleted_at is not None:
@@ -175,8 +191,12 @@ class IndividualService:
                 url=f"/api/v1/individuals/{profile.id}/photos/{photo.side}",
                 capture_date=photo.capture_date,
             )
-        latest = self._logs.latest_for_turtle(profile.id)
-        measured = self._logs.latest_with_measurements(profile.id)
+        if summary is None:
+            latest = self._logs.latest_for_turtle(profile.id)
+            measured = self._logs.latest_with_measurements(profile.id)
+            total_sightings = self._logs.count_for_turtle(profile.id)
+        else:
+            latest, measured, total_sightings = summary
         measurements = None
         if measured is not None:
             measurements = LatestMeasurementsOut(
@@ -196,7 +216,7 @@ class IndividualService:
             first_seen_date=profile.first_seen_date,
             last_seen_date=None if latest is None else latest.timestamp,
             last_seen_location=None if latest is None else latest.place_name,
-            total_sightings=self._logs.count_for_turtle(profile.id),
+            total_sightings=total_sightings,
             latest_measurements=measurements,
             meta_created_at=profile.meta_created_at,
             meta_edited_at=profile.meta_edited_at,

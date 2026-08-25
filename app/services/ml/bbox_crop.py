@@ -40,7 +40,9 @@ def open_rgb_cropped(
     flip: bool = False,
     bbox: Sequence[float] | list[float] | None = None,
 ) -> Image.Image:
-    pil_im = Image.open(path).convert("RGB")
+    # The mobile client may retain EXIF orientation after editing the crop.
+    # Apply it before matching so keypoints and the displayed preview agree.
+    pil_im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
     pil_im = apply_bbox_xywh(pil_im, bbox)
     if flip:
         pil_im = ImageOps.mirror(pil_im)
