@@ -60,6 +60,9 @@ To skip model loading during local dev:
 ML_MODELS_ENABLED=false uv run uvicorn app.main:app --reload --port 8000
 ```
 
+For the model lifecycle, cache layout, diagnostics, and matching data flow,
+see the [ML pipeline guide](docs/ml-pipeline.md).
+
 ### Verify
 
 ```bash
